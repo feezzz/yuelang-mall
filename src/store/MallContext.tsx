@@ -103,6 +103,9 @@ interface MallContextValue {
   addresses: ShippingAddress[];
   selectedAddressId: string;
   setSelectedAddressId: (id: string) => void;
+  selectedCouponId: string | null;
+  setSelectedCouponId: (id: string | null) => void;
+  useCouponNow: (coupon: Coupon) => void;
 
   // Cart actions
   addToCart: (product: Product, color: string, size: string, quantity?: number) => void;
@@ -164,6 +167,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
   const [member, setMember] = useState<MemberState>(GUEST_MEMBER);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => Boolean(getCustomerToken()));
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [selectedCouponId, setSelectedCouponId] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
 
@@ -319,6 +323,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     setIsLoggedIn(false);
     setMember(GUEST_MEMBER);
     setCoupons([]);
+    setSelectedCouponId(null);
     setOrders([]);
     setFavorites([]);
     setViewStack([]);
@@ -532,6 +537,45 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     setLocalState((prev) => ({ ...prev, selectedAddressId: id }));
   }, []);
 
+  const useCouponNow = useCallback(
+    (coupon: Coupon) => {
+      if (coupon.used) return;
+      setSelectedCouponId(coupon.id);
+      setActiveModalState({ type: 'none' });
+
+      const selectedCartTotal = Number(
+        localState.cart
+          .filter((item) => item.selected)
+          .reduce((sum, item) => {
+            const p = products.find((prod) => prod.id === item.productId);
+            return sum + (p ? p.price * item.quantity : 0);
+          }, 0)
+          .toFixed(2),
+      );
+
+      if (localState.cart.length > 0) {
+        setActiveTabState('cart');
+        setViewStack([]);
+        if (selectedCartTotal >= coupon.minSpend) {
+          showToast(`已选中「${coupon.title}」，购物车结算立减 ¥${coupon.amount}`);
+        } else {
+          const diff = Math.max(0.01, Number((coupon.minSpend - selectedCartTotal).toFixed(2)));
+          showToast(`已选中满${coupon.minSpend}减¥${coupon.amount}券，再凑 ¥${diff.toFixed(2)} 即可抵扣`);
+        }
+      } else {
+        setActiveTabState('home');
+        setViewStack([
+          {
+            type: 'list',
+            filter: { title: `满${coupon.minSpend}减¥${coupon.amount} 可用商品` },
+          },
+        ]);
+        showToast(`已选中「${coupon.title}」，满 ¥${coupon.minSpend} 结算自动减 ¥${coupon.amount}`);
+      }
+    },
+    [localState.cart, products, showToast],
+  );
+
   const placeOrder = useCallback(
     async ({
       items,
@@ -571,6 +615,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           cart: prev.cart.filter((c) => !orderedKeys.has(c.key)),
         }));
+        setSelectedCouponId(null);
         await refreshStore();
         return res.order;
       } catch (err) {
@@ -734,6 +779,9 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     addresses: DEFAULT_ADDRESSES,
     selectedAddressId: localState.selectedAddressId,
     setSelectedAddressId,
+    selectedCouponId,
+    setSelectedCouponId,
+    useCouponNow,
     addToCart,
     updateCartQty,
     toggleCartItem,

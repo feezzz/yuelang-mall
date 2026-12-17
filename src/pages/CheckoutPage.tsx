@@ -13,6 +13,8 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
     cart,
     member,
     coupons,
+    selectedCouponId,
+    setSelectedCouponId,
     addresses,
     selectedAddressId,
     setSelectedAddressId,
@@ -37,14 +39,20 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
     ? Number((subtotal * (1 - member.discountRate)).toFixed(2))
     : 0;
 
-  const usableCoupons = coupons.filter((c) => !c.used && subtotal >= c.minSpend);
-  const [selectedCouponId, setSelectedCouponId] = useState<string>(usableCoupons[0]?.id ?? '');
+  const usableCoupons = [...coupons]
+    .filter((c) => !c.used && subtotal >= c.minSpend)
+    .sort((a, b) => b.amount - a.amount);
   const [remark, setRemark] = useState('');
   const [paySheetOpen, setPaySheetOpen] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const chosenCoupon = usableCoupons.find((c) => c.id === selectedCouponId);
+  const chosenCoupon =
+    selectedCouponId === ''
+      ? undefined
+      : selectedCouponId
+        ? usableCoupons.find((c) => c.id === selectedCouponId) ?? usableCoupons[0]
+        : usableCoupons[0];
   const couponDiscount = chosenCoupon ? chosenCoupon.amount : 0;
   const payableTotal = Math.max(
     0.01,
@@ -135,7 +143,7 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
   };
 
   return (
-    <div className="flex min-h-full flex-col bg-[#F5F6F8] pb-20">
+    <div className="flex min-h-full flex-col bg-[#F5F6F8]">
       {/* Address Selection */}
       <section className="m-2.5 rounded-xl bg-white p-3.5 shadow-2xs">
         <div className="mb-2.5 flex items-center gap-1.5 text-[12px] font-bold text-slate-800">
@@ -223,7 +231,7 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
                 type="button"
                 onClick={() => setSelectedCouponId('')}
                 className={`rounded-full px-2.5 py-1 text-[11px] ${
-                  selectedCouponId === ''
+                  !chosenCoupon
                     ? 'bg-slate-800 text-white'
                     : 'bg-slate-100 text-slate-600'
                 }`}
@@ -236,7 +244,7 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
                   type="button"
                   onClick={() => setSelectedCouponId(c.id)}
                   className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                    selectedCouponId === c.id
+                    chosenCoupon?.id === c.id
                       ? 'bg-[#E12B38] text-white'
                       : 'bg-[#FFF1F2] text-[#E12B38]'
                   }`}
@@ -287,7 +295,7 @@ export function CheckoutPage({ directItems }: CheckoutPageProps) {
       </section>
 
       {/* Bottom Submit Bar */}
-      <div className="sticky bottom-0 mt-auto flex items-center justify-between border-t border-slate-100 bg-white px-4 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.04)]">
+      <div className="sticky bottom-0 z-20 mt-auto flex items-center justify-between border-t border-slate-100 bg-white px-4 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.04)]">
         <div>
           <span className="text-[11px] text-slate-500">实付合计：</span>
           <span className="text-[19px] font-black text-[#E12B38]">¥{payableTotal.toFixed(2)}</span>

@@ -1,4 +1,5 @@
-import { Check, Minus, PackageOpen, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Check, ChevronDown, ChevronUp, Minus, PackageOpen, Plus, Ticket, Trash2 } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { useMall } from '../store/MallContext';
 
@@ -8,15 +9,21 @@ export function CartPage() {
     getProduct,
     cart,
     member,
+    coupons,
+    selectedCouponId,
+    setSelectedCouponId,
     setActiveTab,
     toggleCartItem,
     toggleAllCart,
     updateCartQty,
     removeCartItem,
     openProductDetail,
+    openList,
     openCheckout,
     setActiveModal,
   } = useMall();
+
+  const [couponPickerOpen, setCouponPickerOpen] = useState(false);
 
   const enriched = cart
     .map((item) => {
@@ -62,19 +69,44 @@ export function CartPage() {
   const allSelected = enriched.every((e) => e.item.selected);
   const selectedRows = enriched.filter((e) => e.item.selected);
   const selectedCount = selectedRows.reduce((sum, e) => sum + e.item.quantity, 0);
-  const rawTotal = selectedRows.reduce((sum, e) => sum + e.product.price * e.item.quantity, 0);
-  const finalTotal = member.isActivated
-    ? Number((rawTotal * member.discountRate).toFixed(2))
-    : rawTotal;
-  const savedAmount = Number((rawTotal - finalTotal).toFixed(2));
+  const rawTotal = Number(
+    selectedRows.reduce((sum, e) => sum + e.product.price * e.item.quantity, 0).toFixed(2),
+  );
+  const memberDiscount = member.isActivated
+    ? Number((rawTotal * (1 - member.discountRate)).toFixed(2))
+    : 0;
+
+  const unusedCoupons = coupons.filter((c) => !c.used);
+  const usableCoupons = [...unusedCoupons]
+    .filter((c) => selectedCount > 0 && rawTotal >= c.minSpend)
+    .sort((a, b) => b.amount - a.amount);
+
+  const activeCoupon =
+    selectedCount === 0 || selectedCouponId === ''
+      ? null
+      : selectedCouponId
+        ? usableCoupons.find((c) => c.id === selectedCouponId) ?? usableCoupons[0] ?? null
+        : usableCoupons[0] ?? null;
+
+  const couponDiscount = activeCoupon ? activeCoupon.amount : 0;
+  const finalTotal =
+    selectedCount > 0
+      ? Math.max(0.01, Number((rawTotal - memberDiscount - couponDiscount).toFixed(2)))
+      : 0;
+  const totalSaved = Number((memberDiscount + couponDiscount).toFixed(2));
+
+  const nextCoupon =
+    unusedCoupons
+      .filter((c) => c.minSpend > rawTotal)
+      .sort((a, b) => a.minSpend - b.minSpend)[0] ?? null;
 
   return (
-    <div className="flex min-h-full flex-col bg-[#F5F6F8] pb-20">
+    <div className="flex min-h-full flex-col bg-[#F5F6F8]">
       {/* Free shipping / Member promo bar */}
       <div className="flex items-center justify-between bg-[#FFF8EB] px-3.5 py-2 text-[11px] text-amber-900">
         <span>
           {member.isActivated
-            ? `跃浪黑金会员专享 95 折，当前已省 ¥${savedAmount.toFixed(2)}`
+            ? `跃浪黑金会员专享 95 折，本单会员已省 ¥${memberDiscount.toFixed(2)}`
             : '激活黑金会员立享全场 95 折 + 赠 ¥50 专属满减券'}
         </span>
         {!member.isActivated && (
@@ -89,7 +121,7 @@ export function CartPage() {
       </div>
 
       {/* Cart Items */}
-      <div className="space-y-2.5 p-2.5">
+      <div className="flex-1 space-y-2.5 p-2.5 pb-4">
         {enriched.map(({ item, product }) => {
           const unitPrice = member.isActivated ? product.memberPrice : product.price;
           return (
@@ -179,45 +211,146 @@ export function CartPage() {
         })}
       </div>
 
-      {/* Sticky Bottom Checkout Bar */}
-      <div className="sticky bottom-0 mt-auto flex items-center justify-between border-t border-slate-100 bg-white px-3.5 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.04)]">
-        <button
-          type="button"
-          onClick={() => toggleAllCart(!allSelected)}
-          className="flex items-center gap-2 text-[12px] font-medium text-slate-700"
-        >
-          <span
-            className={`flex h-5 w-5 items-center justify-center rounded-full border ${
-              allSelected
-                ? 'border-[#E12B38] bg-[#E12B38] text-white'
-                : 'border-slate-300 bg-white'
-            }`}
-          >
-            {allSelected && <Check size={12} strokeWidth={3} />}
-          </span>
-          全选
-        </button>
+      {/* Sticky Bottom Coupon Strip + Checkout Bar (flush right above bottom tab bar) */}
+      <div className="sticky bottom-0 z-20 mt-auto bg-white shadow-[0_-2px_10px_rgba(15,23,42,0.06)]">
+        {/* Inline Coupon Picker when expanded */}
+        {couponPickerOpen && usableCoupons.length > 0 && (
+          <div className="border-t border-rose-100 bg-[#FFF9FA] px-3.5 py-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-slate-700">
+              <span>选择本单抵扣优惠券</span>
+              <button
+                type="button"
+                onClick={() => setCouponPickerOpen(false)}
+                className="text-[10.5px] font-medium text-slate-400"
+              >
+                收起
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCouponId('');
+                  setCouponPickerOpen(false);
+                }}
+                className={`rounded-full px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                  !activeCoupon
+                    ? 'bg-slate-800 text-white'
+                    : 'border border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                不使用优惠券
+              </button>
+              {usableCoupons.map((c) => {
+                const picked = activeCoupon?.id === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCouponId(c.id);
+                      setCouponPickerOpen(false);
+                    }}
+                    className={`rounded-full px-2.5 py-1 text-[10.5px] font-bold transition-colors ${
+                      picked
+                        ? 'bg-[#E12B38] text-white'
+                        : 'border border-rose-200 bg-white text-[#E12B38]'
+                    }`}
+                  >
+                    满{c.minSpend}减¥{c.amount}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
-        <div className="flex items-center gap-3">
-          <div className="text-right leading-tight">
-            <div className="text-[12px] text-slate-700">
-              合计：
-              <span className="text-[16px] font-extrabold text-[#E12B38]">
-                ¥{finalTotal.toFixed(2)}
+        {/* Coupon Auto-Apply / Threshold Banner */}
+        {selectedCount > 0 && usableCoupons.length > 0 ? (
+          <div className="flex items-center justify-between border-t border-rose-100 bg-[#FFF3F4] px-3.5 py-1.5 text-[11px]">
+            <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[#C61D2A]">
+              <Ticket size={13} className="shrink-0 text-[#E12B38]" />
+              <span className="truncate">
+                {activeCoupon
+                  ? `已自动抵扣：满${activeCoupon.minSpend}减¥${activeCoupon.amount}（${activeCoupon.title}）`
+                  : `有 ${usableCoupons.length} 张可用券未选用`}
               </span>
             </div>
-            {savedAmount > 0 && (
-              <div className="text-[9.5px] text-amber-700">会员已优惠 ¥{savedAmount.toFixed(2)}</div>
-            )}
+            <button
+              type="button"
+              onClick={() => setCouponPickerOpen((v) => !v)}
+              className="ml-2 flex shrink-0 items-center gap-0.5 font-bold text-[#E12B38]"
+            >
+              <span>{usableCoupons.length > 1 || !activeCoupon ? '切换' : '选券'}</span>
+              {couponPickerOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            </button>
           </div>
+        ) : (
+          selectedCount > 0 &&
+          nextCoupon && (
+            <div className="flex items-center justify-between border-t border-amber-100 bg-[#FFFBF0] px-3.5 py-1.5 text-[11px]">
+              <span className="truncate text-amber-900">
+                再凑 <strong className="text-[#E12B38]">¥{(nextCoupon.minSpend - rawTotal).toFixed(2)}</strong> 可用满{nextCoupon.minSpend}减¥{nextCoupon.amount}券
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  openList({ title: `满${nextCoupon.minSpend}减¥${nextCoupon.amount} 凑单推荐` })
+                }
+                className="ml-2 shrink-0 font-bold text-[#E12B38]"
+              >
+                去凑单 &gt;
+              </button>
+            </div>
+          )
+        )}
+
+        {/* Main Total & Submit Row */}
+        <div className="flex items-center justify-between border-t border-slate-100 px-3.5 py-2.5">
           <button
             type="button"
-            disabled={selectedCount === 0}
-            onClick={() => openCheckout()}
-            className="rounded-full bg-[#E12B38] px-5 py-2 text-[13px] font-bold text-white shadow-xs transition-opacity disabled:opacity-40"
+            onClick={() => toggleAllCart(!allSelected)}
+            className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-slate-700"
           >
-            去结算({selectedCount})
+            <span
+              className={`flex h-5 w-5 items-center justify-center rounded-full border ${
+                allSelected
+                  ? 'border-[#E12B38] bg-[#E12B38] text-white'
+                  : 'border-slate-300 bg-white'
+              }`}
+            >
+              {allSelected && <Check size={12} strokeWidth={3} />}
+            </span>
+            全选
           </button>
+
+          <div className="flex items-center gap-2.5">
+            <div className="text-right leading-tight">
+              <div className="text-[12px] text-slate-700">
+                合计：
+                <span className="text-[16px] font-extrabold text-[#E12B38] tabular-nums">
+                  ¥{finalTotal.toFixed(2)}
+                </span>
+              </div>
+              {totalSaved > 0 && (
+                <div className="text-[9.5px] font-medium text-[#C61D2A]">
+                  {memberDiscount > 0 && couponDiscount > 0
+                    ? `共省 ¥${totalSaved.toFixed(2)}（会员¥${memberDiscount.toFixed(2)}+券¥${couponDiscount}）`
+                    : couponDiscount > 0
+                      ? `优惠券已减 ¥${couponDiscount.toFixed(2)}`
+                      : `会员已优惠 ¥${memberDiscount.toFixed(2)}`}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={selectedCount === 0}
+              onClick={() => openCheckout()}
+              className="shrink-0 rounded-full bg-[#E12B38] px-4.5 py-2 text-[13px] font-bold text-white shadow-xs transition-opacity disabled:opacity-40 active:scale-95"
+            >
+              去结算({selectedCount})
+            </button>
+          </div>
         </div>
       </div>
     </div>

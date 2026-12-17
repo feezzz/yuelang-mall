@@ -36,7 +36,7 @@ export function ProductDetailPage({ productId }: ProductDetailPageProps) {
   const related = products.filter((p) => p.id !== product.id).slice(0, 4);
 
   return (
-    <div className="flex min-h-full flex-col bg-[#F5F6F8] pb-20">
+    <div className="flex min-h-full flex-col bg-[#F5F6F8]">
       {/* Main Product Gallery */}
       <section className="relative bg-white">
         <div className="aspect-square w-full overflow-hidden bg-[#F5F6F8]">
@@ -167,7 +167,7 @@ export function ProductDetailPage({ productId }: ProductDetailPageProps) {
       </section>
 
       {/* Related Recommendations */}
-      <section className="mt-2.5 bg-white px-4 py-4">
+      <section className="mt-2.5 mb-3 bg-white px-4 py-4">
         <h3 className="text-[13.5px] font-bold text-slate-900">同馆热搭推荐</h3>
         <div className="mt-3 grid grid-cols-2 gap-2.5">
           {related.map((item) => (

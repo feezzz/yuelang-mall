@@ -20,6 +20,7 @@ export function InfoDrawer() {
     setActiveModal,
     member,
     coupons,
+    useCouponNow,
     redeemPointsItem,
     applyDistributor,
     updateNickname,
@@ -103,45 +104,59 @@ export function InfoDrawer() {
           {/* Coupons */}
           {activeModal.type === 'coupons' && (
             <div className="space-y-2.5">
-              {coupons.map((c) => (
-                <div
-                  key={c.id}
-                  className={`flex items-center overflow-hidden rounded-xl bg-white shadow-2xs ${
-                    c.used ? 'opacity-55' : ''
-                  }`}
-                >
-                  <div className="flex w-24 shrink-0 flex-col items-center justify-center bg-gradient-to-b from-[#E12B38] to-[#C61D2A] py-4 text-white">
-                    <div className="flex items-baseline">
-                      <span className="text-[12px] font-bold">¥</span>
-                      <span className="text-[24px] font-black leading-none">{c.amount}</span>
-                    </div>
-                    <span className="mt-1 text-[9.5px] text-rose-100">满 {c.minSpend} 可用</span>
-                  </div>
-                  <div className="flex flex-1 items-center justify-between px-3.5 py-3">
-                    <div>
-                      <div className="text-[13px] font-bold text-slate-900">{c.title}</div>
-                      <div className="mt-0.5 text-[10.5px] text-slate-500">{c.subtitle}</div>
-                      <div className="mt-1 text-[9.5px] text-slate-400">有效期至 {c.expiresAt}</div>
-                    </div>
-                    <span
-                      className={`rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
-                        c.used
-                          ? 'bg-slate-100 text-slate-400'
-                          : 'bg-[#FFF1F2] text-[#E12B38]'
-                      }`}
-                    >
-                      {c.used ? '已使用' : '去使用'}
-                    </span>
-                  </div>
+              {coupons.length === 0 ? (
+                <div className="rounded-xl bg-white px-4 py-10 text-center text-[12px] text-slate-400">
+                  <Ticket size={32} className="mx-auto mb-2 text-slate-300" />
+                  <p>暂无可用优惠券，可通过积分兑换或激活会员领取</p>
                 </div>
-              ))}
+              ) : (
+                coupons.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`flex items-center overflow-hidden rounded-xl bg-white shadow-2xs ${
+                      c.used ? 'opacity-55' : ''
+                    }`}
+                  >
+                    <div className="flex w-24 shrink-0 flex-col items-center justify-center bg-gradient-to-b from-[#E12B38] to-[#C61D2A] py-4 text-white">
+                      <div className="flex items-baseline">
+                        <span className="text-[12px] font-bold">¥</span>
+                        <span className="text-[24px] font-black leading-none">{c.amount}</span>
+                      </div>
+                      <span className="mt-1 text-[9.5px] text-rose-100">满 {c.minSpend} 可用</span>
+                    </div>
+                    <div className="flex flex-1 items-center justify-between gap-2 px-3.5 py-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-bold text-slate-900">
+                          {c.title}
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] text-slate-500">{c.subtitle}</div>
+                        <div className="mt-1 text-[9.5px] text-slate-400">
+                          有效期至 {c.expiresAt}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={c.used}
+                        onClick={() => useCouponNow(c)}
+                        className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold transition-transform ${
+                          c.used
+                            ? 'cursor-default bg-slate-100 text-slate-400'
+                            : 'bg-[#E12B38] text-white shadow-2xs hover:bg-[#c81f2c] active:scale-95'
+                        }`}
+                      >
+                        {c.used ? '已使用' : '去使用'}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
               {!member.isActivated && (
                 <button
                   type="button"
                   onClick={() => setActiveModal({ type: 'activate' })}
                   className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#140B8C] py-3 text-[12.5px] font-bold text-[#A9F92E]"
                 >
-                  <Ticket size={15} /> 激活黑金会员再领 ¥50 无门槛大券
+                  <Ticket size={15} /> 激活黑金会员再领 ¥50 专属满减券
                 </button>
               )}
             </div>
