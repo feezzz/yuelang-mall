@@ -748,10 +748,23 @@ router.post('/orders/:id/ship', async (req: AuthenticatedRequest, res) => {
     res.status(404).json({ error: '订单不存在' });
     return;
   }
-  await db.run(
-    "UPDATE orders SET status = 'to_receive', carrier = ?, tracking_no = ?, updated_at = ? WHERE id = ?",
-    [carrier, trackingNo.trim(), nowFormatted(), id],
-  );
+  const ts = nowFormatted();
+  await db.transaction(async (tx) => {
+    await tx.run(
+      "UPDATE orders SET status = 'to_receive', carrier = ?, tracking_no = ?, updated_at = ? WHERE id = ?",
+      [carrier, trackingNo.trim(), ts, id],
+    );
+    await tx.run(
+      `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+       VALUES (?, 'packed', '仓库质检打包完成', '成都直营中心仓', '商品已完成防潮质检与封装，等待快递交接', ?)`,
+      [id, ts],
+    );
+    await tx.run(
+      `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+       VALUES (?, 'shipped', '商家已发货 · 快递已揽件', '成都市双流航空转运中心', ?, ?)`,
+      [id, `${carrier}已揽收包裹，运单号 ${trackingNo.trim()}`, ts],
+    );
+  });
 
   await recordAudit(
     actorOf(req),
@@ -764,6 +777,184 @@ router.post('/orders/:id/ship', async (req: AuthenticatedRequest, res) => {
   const updated = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [id]);
   const [mapped] = await mapOrdersWithItems(db, [updated!]);
   res.json({ order: mapped });
+});
+
+// POST /api/admin/orders/:id/logistics — Push a new shipment transit milestone
+router.post('/orders/:id/logistics', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const id = String(req.params.id);
+  const { statusCode, title, location, description } = req.body as {
+    statusCode?: string;
+    title?: string;
+    location?: string;
+    description?: string;
+  };
+  if (!statusCode || !title?.trim()) {
+    res.status(400).json({ error: '请选择流转状态并填写节点标题' });
+    return;
+  }
+  const existing = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [id]);
+  if (!existing) {
+    res.status(404).json({ error: '订单不存在' });
+    return;
+  }
+
+  const ts = nowFormatted();
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, statusCode, title.trim(), location?.trim() || '', description?.trim() || title.trim(), ts],
+    );
+    if (statusCode === 'signed' && String(existing.status) === 'to_receive') {
+      await tx.run("UPDATE orders SET status = 'completed', updated_at = ? WHERE id = ?", [ts, id]);
+    }
+  });
+
+  await recordAudit(
+    actorOf(req),
+    '更新物流流转',
+    'order',
+    id,
+    `[${title.trim()}] ${location?.trim() || ''} ${description?.trim() || ''}`,
+  );
+
+  const updated = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [id]);
+  const [mapped] = await mapOrdersWithItems(db, [updated!]);
+  res.json({ order: mapped });
+});
+
+// ==================== AFTER-SALES TICKET WORKFLOW ====================
+router.get('/after-sales', async (req, res) => {
+  const db = getDb();
+  const status = String(req.query.status || 'all');
+  const rows =
+    status !== 'all'
+      ? await db.all<Record<string, unknown>>(
+          'SELECT * FROM after_sales WHERE status = ? ORDER BY updated_at DESC',
+          [status],
+        )
+      : await db.all<Record<string, unknown>>(
+          'SELECT * FROM after_sales ORDER BY updated_at DESC',
+        );
+
+  if (rows.length === 0) {
+    res.json({ tickets: [] });
+    return;
+  }
+
+  const orderIds = Array.from(new Set(rows.map((r) => String(r.order_id))));
+  const ph = orderIds.map(() => '?').join(', ');
+  const orderRows = await db.all<Record<string, unknown>>(
+    `SELECT * FROM orders WHERE id IN (${ph})`,
+    orderIds,
+  );
+  const hydratedOrders = await mapOrdersWithItems(db, orderRows);
+  const orderMap = new Map(hydratedOrders.map((o) => [o.id, o]));
+
+  const tickets = rows.map((r) => {
+    const oid = String(r.order_id);
+    const ord = orderMap.get(oid);
+    return {
+      id: String(r.id),
+      orderId: oid,
+      memberId: String(r.member_id),
+      type: String(r.type),
+      reason: String(r.reason),
+      description: String(r.description || ''),
+      refundAmount: Number(r.refund_amount),
+      status: String(r.status),
+      returnCarrier: String(r.return_carrier || ''),
+      returnTrackingNo: String(r.return_tracking_no || ''),
+      merchantReply: String(r.merchant_reply || ''),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      order: ord ?? null,
+    };
+  });
+
+  res.json({ tickets });
+});
+
+router.post('/after-sales/:id/review', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const id = String(req.params.id);
+  const { action, merchantReply } = req.body as {
+    action: 'approve_direct_refund' | 'approve_return' | 'confirm_return_received' | 'reject';
+    merchantReply?: string;
+  };
+  const ticket = await db.get<Record<string, unknown>>('SELECT * FROM after_sales WHERE id = ?', [
+    id,
+  ]);
+  if (!ticket) {
+    res.status(404).json({ error: '售后工单不存在' });
+    return;
+  }
+  const orderId = String(ticket.order_id);
+  const order = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
+    orderId,
+  ]);
+  const ts = nowFormatted();
+  const reply =
+    merchantReply?.trim() ||
+    (action === 'approve_return'
+      ? '已同意退换货，请寄回至：四川省成都市成华区猛追湾街22号 跃浪体育售后仓（林收 028-84319088）'
+      : action === 'reject'
+        ? '经核实暂不符合退换条件，如有疑问请联系在线客服'
+        : '售后已办结，款项已原路退回');
+
+  await db.transaction(async (tx) => {
+    if (action === 'approve_return') {
+      await tx.run(
+        "UPDATE after_sales SET status = 'approved_wait_return', merchant_reply = ?, updated_at = ? WHERE id = ?",
+        [reply, ts, id],
+      );
+    } else if (action === 'approve_direct_refund' || action === 'confirm_return_received') {
+      if (String(ticket.type) !== 'exchange') {
+        const items = await tx.all<{ product_id: string; quantity: number }>(
+          'SELECT product_id, quantity FROM order_items WHERE order_id = ?',
+          [orderId],
+        );
+        for (const it of items) {
+          await tx.run('UPDATE products SET stock = stock + ? WHERE id = ?', [
+            Number(it.quantity),
+            it.product_id,
+          ]);
+        }
+      }
+      await tx.run(
+        "UPDATE after_sales SET status = 'completed', merchant_reply = ?, updated_at = ? WHERE id = ?",
+        [reply, ts, id],
+      );
+      await tx.run(
+        "UPDATE orders SET status = 'completed', refund_reason = ?, updated_at = ? WHERE id = ?",
+        [
+          `${String(ticket.type) === 'exchange' ? '[换货已办结]' : '[已原路退款并回滚库存]'} ${reply}`,
+          ts,
+          orderId,
+        ],
+      );
+    } else {
+      const restoreStatus = order?.tracking_no ? 'to_receive' : 'to_ship';
+      await tx.run(
+        "UPDATE after_sales SET status = 'rejected', merchant_reply = ?, updated_at = ? WHERE id = ?",
+        [reply, ts, id],
+      );
+      await tx.run(
+        'UPDATE orders SET status = ?, refund_reason = ?, updated_at = ? WHERE id = ?',
+        [restoreStatus, `[售后已驳回] ${reply}`, ts, orderId],
+      );
+    }
+  });
+
+  await recordAudit(
+    actorOf(req),
+    `售后审核(${action})`,
+    'order',
+    orderId,
+    `工单 ${id}：${reply}`,
+  );
+  res.json({ ok: true });
 });
 
 router.post('/orders/:id/refund-decision', async (req: AuthenticatedRequest, res) => {

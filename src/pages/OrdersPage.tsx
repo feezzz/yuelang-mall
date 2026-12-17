@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Package, Truck } from 'lucide-react';
+import { ChevronRight, Package, RotateCcw, Truck } from 'lucide-react';
 import { useMall } from '../store/MallContext';
 import { OrderStatus } from '../types/mall';
 
@@ -21,12 +21,20 @@ const STATUS_BADGE: Record<OrderStatus, { text: string; cls: string }> = {
   to_ship: { text: '待商家发货', cls: 'text-amber-600' },
   to_receive: { text: '运输中 · 待收货', cls: 'text-[#140B8C]' },
   completed: { text: '交易完成', cls: 'text-emerald-600' },
-  refund: { text: '售后处理中', cls: 'text-slate-500' },
+  refund: { text: '售后处理中', cls: 'text-rose-600' },
   cancelled: { text: '已取消 / 超时关闭', cls: 'text-slate-400' },
 };
 
+const AFTER_SALE_BADGE: Record<string, string> = {
+  pending: '售后待商家审核',
+  approved_wait_return: '已同意退换 · 请填寄回单号',
+  buyer_returned: '已寄回 · 待商家验货',
+  completed: '售后已办结',
+  rejected: '售后已驳回',
+};
+
 export function OrdersPage({ initialStatus }: OrdersPageProps) {
-  const { orders, updateOrderStatus, setActiveTab } = useMall();
+  const { orders, updateOrderStatus, setActiveModal, setActiveTab } = useMall();
   const [tab, setTab] = useState<OrderStatus | 'all'>(initialStatus);
 
   const visibleOrders = tab === 'all' ? orders : orders.filter((o) => o.status === tab);
@@ -72,6 +80,11 @@ export function OrdersPage({ initialStatus }: OrdersPageProps) {
         <div className="space-y-2.5 p-2.5">
           {visibleOrders.map((order) => {
             const badge = STATUS_BADGE[order.status];
+            const latestLog = order.logistics?.[0];
+            const ticket = order.afterSale;
+            const hasActiveTicket =
+              ticket && ['pending', 'approved_wait_return', 'buyer_returned'].includes(ticket.status);
+
             return (
               <article key={order.id} className="rounded-xl bg-white p-3.5 shadow-2xs">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-[11.5px]">
@@ -105,13 +118,39 @@ export function OrdersPage({ initialStatus }: OrdersPageProps) {
                   ))}
                 </div>
 
-                {order.trackingNo && (
-                  <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-[#F4F6FF] px-2.5 py-1.5 text-[11px] text-[#140B8C]">
-                    <Truck size={13} />
-                    <span>
-                      {order.carrier || '顺丰速运'}单号：{order.trackingNo}
+                {/* Live Logistics Preview Strip (Clickable -> Opens Full LogisticsModal) */}
+                {latestLog && order.status !== 'unpaid' && order.status !== 'cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal({ type: 'logistics', orderId: order.id })}
+                    className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-lg bg-[#F4F6FF] px-2.5 py-2 text-left text-[11px] text-[#140B8C]"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Truck size={13} className="shrink-0" />
+                      <span className="truncate font-semibold">{latestLog.title}</span>
+                      {order.trackingNo && (
+                        <span className="hidden shrink-0 font-mono text-[10px] opacity-75 sm:inline">
+                          {order.trackingNo}
+                        </span>
+                      )}
+                    </div>
+                    <ChevronRight size={13} className="shrink-0" />
+                  </button>
+                )}
+
+                {/* Active After-Sales Ticket Strip */}
+                {ticket && ticket.status !== 'cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal({ type: 'after_sale', orderId: order.id })}
+                    className="mt-2 flex w-full items-center justify-between rounded-lg bg-rose-50 px-2.5 py-1.5 text-left text-[11px] text-rose-700"
+                  >
+                    <span className="flex items-center gap-1.5 font-semibold">
+                      <RotateCcw size={12} />
+                      {AFTER_SALE_BADGE[ticket.status] || ticket.status}（{ticket.reason}）
                     </span>
-                  </div>
+                    <ChevronRight size={13} className="shrink-0" />
+                  </button>
                 )}
 
                 {order.status === 'unpaid' && order.expiresAt && (
@@ -126,7 +165,7 @@ export function OrdersPage({ initialStatus }: OrdersPageProps) {
                   </div>
                 )}
 
-                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
                   <div className="text-[11px] text-slate-500">
                     实付{' '}
                     <span className="text-[14px] font-extrabold text-slate-900">
@@ -134,44 +173,57 @@ export function OrdersPage({ initialStatus }: OrdersPageProps) {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {order.status !== 'unpaid' && order.status !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal({ type: 'logistics', orderId: order.id })}
+                        className="rounded-full border border-[#140B8C]/30 px-3 py-1 text-[11px] font-semibold text-[#140B8C]"
+                      >
+                        查看物流
+                      </button>
+                    )}
+
                     {order.status === 'unpaid' && (
                       <button
                         type="button"
-                        onClick={() => updateOrderStatus(order.id, 'to_ship')}
+                        onClick={() => void updateOrderStatus(order.id, 'to_ship')}
                         className="rounded-full bg-[#E12B38] px-3.5 py-1 text-[11.5px] font-bold text-white"
                       >
                         立即支付
                       </button>
                     )}
-                    {order.status === 'to_ship' && (
-                      <button
-                        type="button"
-                        onClick={() => updateOrderStatus(order.id, 'to_receive')}
-                        className="rounded-full bg-[#140B8C] px-3.5 py-1 text-[11.5px] font-bold text-[#A9F92E]"
-                      >
-                        模拟商家发货
-                      </button>
-                    )}
+
                     {order.status === 'to_receive' && (
                       <button
                         type="button"
-                        onClick={() => updateOrderStatus(order.id, 'completed')}
+                        onClick={() => void updateOrderStatus(order.id, 'completed')}
                         className="rounded-full bg-[#E12B38] px-3.5 py-1 text-[11.5px] font-bold text-white"
                       >
                         确认收货
                       </button>
                     )}
-                    {(order.status === 'to_ship' ||
-                      order.status === 'to_receive' ||
-                      order.status === 'completed') && (
+
+                    {hasActiveTicket ? (
                       <button
                         type="button"
-                        onClick={() => updateOrderStatus(order.id, 'refund')}
-                        className="rounded-full border border-slate-200 px-3 py-1 text-[11px] text-slate-600"
+                        onClick={() => setActiveModal({ type: 'after_sale', orderId: order.id })}
+                        className="rounded-full bg-[#140B8C] px-3 py-1 text-[11px] font-bold text-[#A9F92E]"
                       >
-                        申请售后
+                        {ticket?.status === 'approved_wait_return' ? '填写寄回单号' : '售后进度'}
                       </button>
+                    ) : (
+                      (order.status === 'to_ship' ||
+                        order.status === 'to_receive' ||
+                        order.status === 'completed') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveModal({ type: 'after_sale', orderId: order.id })}
+                          className="rounded-full border border-slate-200 px-3 py-1 text-[11px] text-slate-600"
+                        >
+                          申请售后
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

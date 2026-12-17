@@ -9,10 +9,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AdminApp } from './admin/AdminApp';
+import { AfterSaleModal } from './components/AfterSaleModal';
+import { AuthModal } from './components/AuthModal';
 import { CheckInModal } from './components/CheckInModal';
 import { CustomerServiceModal } from './components/CustomerServiceModal';
+import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { GroupBuyModal } from './components/GroupBuyModal';
 import { InfoDrawer } from './components/InfoDrawer';
+import { LogisticsModal } from './components/LogisticsModal';
 import { MemberActivateModal } from './components/MemberActivateModal';
 import { SkuSheet } from './components/SkuSheet';
 import { WeChatShell } from './components/WeChatShell';
@@ -55,6 +59,10 @@ function MiniProgramViewport() {
 
       {/* Modals & Sheets scoped cleanly inside the Mini Program viewport */}
       <SkuSheet />
+      <AuthModal />
+      <FavoritesDrawer />
+      <LogisticsModal />
+      <AfterSaleModal />
       <MemberActivateModal />
       <CheckInModal />
       <CustomerServiceModal />
@@ -77,6 +85,10 @@ function MiniProgramViewport() {
 
 function DemoWorkspace({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   const {
+    isLoggedIn,
+    member,
+    demoLoginCustomer,
+    logoutCustomer,
     isBackendConnected,
     dbDialect,
     refreshStore,
@@ -161,6 +173,22 @@ function DemoWorkspace({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             <button
               type="button"
               onClick={() => {
+                if (isLoggedIn) {
+                  logoutCustomer();
+                } else {
+                  void demoLoginCustomer();
+                }
+              }}
+              className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3.5 py-2 text-[12px] font-medium text-white transition-colors hover:bg-white/15"
+            >
+              <span>
+                {isLoggedIn ? `当前已登录：${member.nickname}（点此退出）` : '一键登录演示会员账号'}
+              </span>
+              <span>→</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 seedSampleCartAndOrder();
                 setActiveTab('cart');
               }}
@@ -171,10 +199,10 @@ function DemoWorkspace({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             </button>
             <button
               type="button"
-              onClick={() => setActiveModal({ type: 'activate' })}
+              onClick={() => setActiveModal({ type: 'favorites' })}
               className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3.5 py-2 text-[12px] font-medium text-white transition-colors hover:bg-white/15"
             >
-              <span>体验「会员激活」写入数据库</span>
+              <span>查看我的收藏（数据库同步）</span>
               <span>→</span>
             </button>
             <button

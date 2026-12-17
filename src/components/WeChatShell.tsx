@@ -26,6 +26,7 @@ const TAB_ITEMS: { id: MainTab; label: string; icon: typeof Home }[] = [
 
 export function WeChatShell({ children }: WeChatShellProps) {
   const {
+    isLoggedIn,
     activeTab,
     setActiveTab,
     subView,
@@ -139,19 +140,19 @@ export function WeChatShell({ children }: WeChatShellProps) {
             </div>
             <div>
               <p className="text-[13px] font-semibold leading-tight text-slate-800">
-                您还没有激活会员
+                {isLoggedIn ? '您还没有激活会员' : '登录享受会员专享价与收藏同步'}
               </p>
               <p className="mt-0.5 text-[10px] leading-tight text-slate-400">
-                激活会员后，享受更多会员权益
+                {isLoggedIn ? '激活会员后，享受更多会员权益' : '支持手机号注册或一键体验演示账号'}
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => setActiveModal({ type: 'activate' })}
+            onClick={() => setActiveModal(isLoggedIn ? { type: 'activate' } : { type: 'auth' })}
             className="shrink-0 rounded-full bg-[#111216] px-4 py-1.5 text-[12px] font-semibold text-white transition-transform hover:bg-slate-800 active:scale-95"
           >
-            会员激活
+            {isLoggedIn ? '会员激活' : '立即登录'}
           </button>
         </div>
       )}

@@ -84,6 +84,7 @@ export function getSchemaStatements(dialect: DbDialect): string[] {
       openid ${shortStr} UNIQUE NOT NULL,
       nickname ${shortStr} NOT NULL,
       phone ${shortStr} NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL,
       is_activated INTEGER NOT NULL DEFAULT 0,
       level_name ${shortStr} NOT NULL DEFAULT '普通游客',
       discount_rate ${numFloat} NOT NULL DEFAULT 1.0,
@@ -210,6 +211,43 @@ export function getSchemaStatements(dialect: DbDialect): string[] {
       size INTEGER NOT NULL DEFAULT 0,
       created_at ${shortStr} NOT NULL
     )${tableSuffix}`,
+
+    `CREATE TABLE IF NOT EXISTS member_favorites (
+      member_id ${idType} NOT NULL,
+      product_id ${idType} NOT NULL,
+      created_at ${shortStr} NOT NULL,
+      PRIMARY KEY (member_id, product_id),
+      FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+    )${tableSuffix}`,
+
+    `CREATE TABLE IF NOT EXISTS order_logistics (
+      id ${autoPk},
+      order_id ${idType} NOT NULL,
+      status_code ${shortStr} NOT NULL,
+      title ${shortStr} NOT NULL,
+      location ${shortStr} NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      created_at ${shortStr} NOT NULL,
+      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+    )${tableSuffix}`,
+
+    `CREATE TABLE IF NOT EXISTS after_sales (
+      id ${idType} PRIMARY KEY,
+      order_id ${idType} NOT NULL,
+      member_id ${idType} NOT NULL,
+      type ${shortStr} NOT NULL,
+      reason ${shortStr} NOT NULL,
+      description TEXT NOT NULL,
+      refund_amount ${numFloat} NOT NULL,
+      status ${shortStr} NOT NULL DEFAULT 'pending',
+      return_carrier ${shortStr} NOT NULL DEFAULT '',
+      return_tracking_no ${shortStr} NOT NULL DEFAULT '',
+      merchant_reply TEXT NOT NULL,
+      created_at ${shortStr} NOT NULL,
+      updated_at ${shortStr} NOT NULL,
+      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+      FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+    )${tableSuffix}`,
   ];
 }
 
@@ -218,6 +256,8 @@ export async function ensureIndexes(db: DbClient) {
     { name: 'idx_products_active', sql: 'CREATE INDEX idx_products_active ON products(is_active, category_group)' },
     { name: 'idx_orders_member_status', sql: 'CREATE INDEX idx_orders_member_status ON orders(member_id, status)' },
     { name: 'idx_member_coupons_member', sql: 'CREATE INDEX idx_member_coupons_member ON member_coupons(member_id, used)' },
+    { name: 'idx_order_logistics_order', sql: 'CREATE INDEX idx_order_logistics_order ON order_logistics(order_id)' },
+    { name: 'idx_after_sales_order', sql: 'CREATE INDEX idx_after_sales_order ON after_sales(order_id, status)' },
   ];
 
   for (const idx of indexSpecs) {

@@ -1,4 +1,11 @@
+import bcrypt from 'bcryptjs';
 import { Router } from 'express';
+import {
+  type CustomerRequest,
+  optionalCustomer,
+  requireCustomer,
+  signCustomerToken,
+} from '../auth.js';
 import {
   getDb,
   mapBannerRow,
@@ -17,89 +24,257 @@ import {
 const router = Router();
 const DEFAULT_MEMBER_ID = 'member-default';
 
-function getMemberId(req: { headers: Record<string, unknown> }): string {
-  const raw = req.headers['x-member-id'];
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_MEMBER_ID;
-}
+// ==================== CUSTOMER AUTH (REGISTER / LOGIN / DEMO) ====================
+router.post('/auth/register', async (req, res) => {
+  const db = getDb();
+  const { phone, password, nickname } = req.body as {
+    phone?: string;
+    password?: string;
+    nickname?: string;
+  };
+  const cleanPhone = String(phone || '').replace(/\s+/g, '');
+  if (!/^1\d{10}$/.test(cleanPhone)) {
+    res.status(400).json({ error: '请输入正确的 11 位手机号码' });
+    return;
+  }
+  if (!password || password.length < 6) {
+    res.status(400).json({ error: '登录密码不能少于 6 位' });
+    return;
+  }
 
-// GET /api/store/bootstrap — Fully parallelized single-wave queries for ultra-fast cloud response
-router.get('/bootstrap', async (req, res) => {
+  const existing = await db.get<{ id: string }>('SELECT id FROM members WHERE phone = ?', [
+    cleanPhone,
+  ]);
+  if (existing) {
+    res.status(400).json({ error: '该手机号已注册，请直接登录' });
+    return;
+  }
+
+  const id = `mem-${Date.now()}`;
+  const ts = nowFormatted();
+  const displayNick = nickname?.trim() || `泳友${cleanPhone.slice(-4)}`;
+  const hash = bcrypt.hashSync(password, 8);
+
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO members (
+        id, openid, nickname, phone, password_hash, is_activated, level_name, discount_rate,
+        points, checked_in_date, check_in_streak, is_distributor, created_at
+      ) VALUES (?, ?, ?, ?, ?, 0, '普通会员', 1.0, 50, '', 0, 0, ?)`,
+      [id, `web_${cleanPhone}`, displayNick, cleanPhone, hash, ts],
+    );
+    await tx.run(
+      'INSERT INTO points_logs (member_id, delta, reason, created_at) VALUES (?, ?, ?, ?)',
+      [id, 50, '新用户注册迎新积分', ts],
+    );
+    await tx.run(
+      `INSERT INTO member_coupons (id, member_id, coupon_id, title, subtitle, amount, min_spend, expires_at, used, created_at)
+       VALUES (?, ?, 'cpn-welcome-20', '新人全场通用满减券', '注册即赠 · 含新品可用', 20, 199, '2027-06-30', 0, ?)`,
+      [`mc-reg-${id}`, id, ts],
+    );
+  });
+
+  const created = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [id]);
+  const member = mapMemberRow(created!);
+  const token = signCustomerToken({
+    memberId: member.id,
+    phone: member.phone,
+    nickname: member.nickname,
+  });
+  res.status(201).json({ token, member });
+});
+
+router.post('/auth/login', async (req, res) => {
+  const db = getDb();
+  const { phone, password } = req.body as { phone?: string; password?: string };
+  const cleanPhone = String(phone || '').replace(/\s+/g, '');
+  if (!cleanPhone || !password) {
+    res.status(400).json({ error: '请输入手机号和密码' });
+    return;
+  }
+
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE phone = ?', [
+    cleanPhone,
+  ]);
+  if (!row || !row.password_hash || !bcrypt.compareSync(password, String(row.password_hash))) {
+    res.status(401).json({ error: '手机号或密码错误（演示账号：13800136029 / 123456）' });
+    return;
+  }
+
+  const member = mapMemberRow(row);
+  const token = signCustomerToken({
+    memberId: member.id,
+    phone: member.phone,
+    nickname: member.nickname,
+  });
+  res.json({ token, member });
+});
+
+router.post('/auth/demo', async (_req, res) => {
+  const db = getDb();
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
+    DEFAULT_MEMBER_ID,
+  ]);
+  if (!row) {
+    res.status(404).json({ error: '演示会员未初始化' });
+    return;
+  }
+  const member = mapMemberRow(row);
+  const token = signCustomerToken({
+    memberId: member.id,
+    phone: member.phone,
+    nickname: member.nickname,
+  });
+  res.json({ token, member });
+});
+
+// ==================== PUBLIC + OPTIONAL-AUTH BOOTSTRAP ====================
+router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => {
   await maybeSweepExpiredOrders();
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer?.memberId ?? null;
 
-  const [brandRows, bannerRows, productRows, requestedMemberRow, fallbackMemberRow] =
-    await Promise.all([
-      db.all<Record<string, unknown>>(
-        'SELECT * FROM brands WHERE is_active = 1 ORDER BY sort_order ASC',
-      ),
-      db.all<Record<string, unknown>>(
-        'SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC',
-      ),
-      db.all<Record<string, unknown>>(
-        'SELECT * FROM products WHERE is_active = 1 ORDER BY sales DESC, created_at DESC',
-      ),
-      db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [memberId]),
-      memberId === DEFAULT_MEMBER_ID
-        ? Promise.resolve(undefined)
-        : db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
-            DEFAULT_MEMBER_ID,
-          ]),
-    ]);
-
-  const memberRow = requestedMemberRow ?? fallbackMemberRow;
-  const member = mapMemberRow(memberRow!);
-
-  const [couponRows, orderRows] = await Promise.all([
+  const [brandRows, bannerRows, productRows, memberRow] = await Promise.all([
     db.all<Record<string, unknown>>(
-      'SELECT * FROM member_coupons WHERE member_id = ? ORDER BY used ASC, created_at DESC',
-      [member.id],
+      'SELECT * FROM brands WHERE is_active = 1 ORDER BY sort_order ASC',
     ),
     db.all<Record<string, unknown>>(
-      'SELECT * FROM orders WHERE member_id = ? ORDER BY created_at DESC',
-      [member.id],
+      'SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC',
     ),
+    db.all<Record<string, unknown>>(
+      'SELECT * FROM products WHERE is_active = 1 ORDER BY sales DESC, created_at DESC',
+    ),
+    memberId
+      ? db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [memberId])
+      : Promise.resolve(undefined),
   ]);
 
-  const orders = await mapOrdersWithItems(db, orderRows);
+  let member = null;
+  let coupons: {
+    id: string;
+    title: string;
+    subtitle: string;
+    amount: number;
+    minSpend: number;
+    expiresAt: string;
+    used: boolean;
+  }[] = [];
+  let orders: Awaited<ReturnType<typeof mapOrdersWithItems>> = [];
+  let favorites: string[] = [];
 
-  const brands = brandRows.map((b) => ({
-    id: String(b.id),
-    name: String(b.name),
-    cnName: String(b.cn_name),
-    tagline: String(b.tagline),
-    accentColor: String(b.accent_color),
-    logoUrl: b.logo_url ? String(b.logo_url) : undefined,
-    featured: true,
-  }));
-  const banners = bannerRows.map(mapBannerRow);
-  const products = productRows.map(mapProductRow);
-  const coupons = couponRows.map((c) => ({
-    id: String(c.id),
-    title: String(c.title),
-    subtitle: String(c.subtitle),
-    amount: Number(c.amount),
-    minSpend: Number(c.min_spend),
-    expiresAt: String(c.expires_at),
-    used: Boolean(Number(c.used)),
-  }));
+  if (memberRow) {
+    member = mapMemberRow(memberRow);
+    const [couponRows, orderRows, favRows] = await Promise.all([
+      db.all<Record<string, unknown>>(
+        'SELECT * FROM member_coupons WHERE member_id = ? ORDER BY used ASC, created_at DESC',
+        [member.id],
+      ),
+      db.all<Record<string, unknown>>(
+        'SELECT * FROM orders WHERE member_id = ? ORDER BY created_at DESC',
+        [member.id],
+      ),
+      db.all<{ product_id: string }>(
+        'SELECT product_id FROM member_favorites WHERE member_id = ? ORDER BY created_at DESC',
+        [member.id],
+      ),
+    ]);
+    orders = await mapOrdersWithItems(db, orderRows);
+    favorites = favRows.map((f) => String(f.product_id));
+    coupons = couponRows.map((c) => ({
+      id: String(c.id),
+      title: String(c.title),
+      subtitle: String(c.subtitle),
+      amount: Number(c.amount),
+      minSpend: Number(c.min_spend),
+      expiresAt: String(c.expires_at),
+      used: Boolean(Number(c.used)),
+    }));
+  }
 
   res.json({
-    brands,
-    banners,
-    products,
+    brands: brandRows.map((b) => ({
+      id: String(b.id),
+      name: String(b.name),
+      cnName: String(b.cn_name),
+      tagline: String(b.tagline),
+      accentColor: String(b.accent_color),
+      logoUrl: b.logo_url ? String(b.logo_url) : undefined,
+      featured: true,
+    })),
+    banners: bannerRows.map(mapBannerRow),
+    products: productRows.map(mapProductRow),
     member,
     coupons,
     orders,
+    favorites,
     dbDialect: db.dialect,
   });
 });
 
-// POST /api/store/member/activate
-router.post('/member/activate', async (req, res) => {
+// Public B2B lead submission (guests allowed)
+router.post('/groupbuy', async (req, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
-  const { phone = '138****6029', nickname } = req.body as { phone?: string; nickname?: string };
+  const { orgName, contact, quantityRange } = req.body as {
+    orgName?: string;
+    contact?: string;
+    quantityRange?: string;
+  };
+  if (!orgName?.trim() || !contact?.trim()) {
+    res.status(400).json({ error: '请填写俱乐部名称和联系方式' });
+    return;
+  }
+  const id = `lead-${Date.now()}`;
+  await db.run(
+    `INSERT INTO group_buy_leads (id, org_name, contact, quantity_range, status, admin_note, created_at)
+     VALUES (?, ?, ?, ?, 'new', '', ?)`,
+    [id, orgName.trim(), contact.trim(), quantityRange || '20-50 套', nowFormatted()],
+  );
+  res.status(201).json({ ok: true, id });
+});
+
+// ==================== PROTECTED CUSTOMER ROUTES ====================
+router.use(requireCustomer);
+
+// POST /api/store/favorites/toggle — Real DB-persisted favorites
+router.post('/favorites/toggle', async (req: CustomerRequest, res) => {
+  const db = getDb();
+  const memberId = req.customer!.memberId;
+  const { productId } = req.body as { productId?: string };
+  if (!productId) {
+    res.status(400).json({ error: '缺少商品 ID' });
+    return;
+  }
+
+  const existing = await db.get<{ product_id: string }>(
+    'SELECT product_id FROM member_favorites WHERE member_id = ? AND product_id = ?',
+    [memberId, productId],
+  );
+  let favorited = false;
+  if (existing) {
+    await db.run('DELETE FROM member_favorites WHERE member_id = ? AND product_id = ?', [
+      memberId,
+      productId,
+    ]);
+  } else {
+    await db.run(
+      'INSERT INTO member_favorites (member_id, product_id, created_at) VALUES (?, ?, ?)',
+      [memberId, productId, nowFormatted()],
+    );
+    favorited = true;
+  }
+
+  const favRows = await db.all<{ product_id: string }>(
+    'SELECT product_id FROM member_favorites WHERE member_id = ? ORDER BY created_at DESC',
+    [memberId],
+  );
+  res.json({ favorited, favorites: favRows.map((f) => String(f.product_id)) });
+});
+
+// POST /api/store/member/activate
+router.post('/member/activate', async (req: CustomerRequest, res) => {
+  const db = getDb();
+  const memberId = req.customer!.memberId;
+  const { phone, nickname } = req.body as { phone?: string; nickname?: string };
 
   const existing = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
     memberId,
@@ -110,8 +285,8 @@ router.post('/member/activate', async (req, res) => {
   }
 
   const alreadyActivated = Boolean(Number(existing.is_activated));
-  const nextNickname =
-    nickname?.trim() || (existing.nickname === '微信用户' ? '跃浪会员' : String(existing.nickname));
+  const nextNickname = nickname?.trim() || String(existing.nickname);
+  const nextPhone = phone?.trim() || String(existing.phone || '13800136029');
   const nextPoints = alreadyActivated ? Number(existing.points) : Number(existing.points) + 200;
   const ts = nowFormatted();
 
@@ -120,7 +295,7 @@ router.post('/member/activate', async (req, res) => {
       `UPDATE members
        SET is_activated = 1, phone = ?, nickname = ?, level_name = '跃浪黑金会员', discount_rate = 0.95, points = ?
        WHERE id = ?`,
-      [phone, nextNickname, nextPoints, memberId],
+      [nextPhone, nextNickname, nextPoints, memberId],
     );
 
     if (!alreadyActivated) {
@@ -151,9 +326,9 @@ router.post('/member/activate', async (req, res) => {
 });
 
 // POST /api/store/member/checkin
-router.post('/member/checkin', async (req, res) => {
+router.post('/member/checkin', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer!.memberId;
   const existing = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
     memberId,
   ]);
@@ -190,9 +365,9 @@ router.post('/member/checkin', async (req, res) => {
 });
 
 // PATCH /api/store/member/profile
-router.patch('/member/profile', async (req, res) => {
+router.patch('/member/profile', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer!.memberId;
   const { nickname } = req.body as { nickname?: string };
   if (!nickname?.trim()) {
     res.status(400).json({ error: '昵称不能为空' });
@@ -206,9 +381,9 @@ router.patch('/member/profile', async (req, res) => {
 });
 
 // POST /api/store/points/redeem
-router.post('/points/redeem', async (req, res) => {
+router.post('/points/redeem', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer!.memberId;
   const { title, points, couponAmount, couponMinSpend } = req.body as {
     title: string;
     points: number;
@@ -251,10 +426,10 @@ router.post('/points/redeem', async (req, res) => {
   res.json({ ok: true, member: mapMemberRow(updated!) });
 });
 
-// POST /api/store/orders — Real transactional checkout + stock deduction
-router.post('/orders', async (req, res) => {
+// POST /api/store/orders — Authenticated transactional checkout + initial logistics nodes
+router.post('/orders', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer!.memberId;
   const { items, couponId, address, remark, payImmediately } = req.body as {
     items: { productId: string; color: string; size: string; quantity: number }[];
     couponId?: string;
@@ -368,8 +543,8 @@ router.post('/orders', async (req, res) => {
         memberDiscount,
         couponDiscount,
         total,
-        address?.name || '林思远',
-        address?.phone || '138****6029',
+        address?.name || String(memberRow.nickname),
+        address?.phone || String(memberRow.phone || '13800136029'),
         address?.region || '四川省 成都市 武侯区',
         address?.detail || '奥体中心北门锦悦路88号',
         remark?.trim() || '',
@@ -387,7 +562,18 @@ router.post('/orders', async (req, res) => {
       );
     }
 
+    await tx.run(
+      `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+       VALUES (?, 'ordered', '订单已提交', '跃浪体育商城', '系统已接单并锁定商品库存', ?)`,
+      [orderId, ts],
+    );
+
     if (payImmediately) {
+      await tx.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'paid', '支付成功 · 仓库配货中', '成都直营中心仓', '支付已确认，仓库正在按尺码拣货打包', ?)`,
+        [orderId, ts],
+      );
       const earned = Math.floor(total / 2);
       if (earned > 0) {
         await tx.run('UPDATE members SET points = points + ? WHERE id = ?', [earned, memberId]);
@@ -414,22 +600,24 @@ router.post('/orders', async (req, res) => {
   res.status(201).json({ order: mapped });
 });
 
-// POST /api/store/orders/:id/status
-router.post('/orders/:id/status', async (req, res) => {
+// POST /api/store/orders/:id/status — Strict ownership check + logistics timeline update
+router.post('/orders/:id/status', async (req: CustomerRequest, res) => {
   const db = getDb();
+  const memberId = req.customer!.memberId;
   const orderId = String(req.params.id);
-  const { status, refundReason } = req.body as { status: string; refundReason?: string };
-  const allowed = ['to_ship', 'to_receive', 'completed', 'refund'];
+  const { status } = req.body as { status: string };
+  const allowed = ['to_ship', 'to_receive', 'completed'];
   if (!allowed.includes(status)) {
-    res.status(400).json({ error: '无效的订单状态操作' });
+    res.status(400).json({ error: '无效的订单操作（申请售后请走售后工单接口）' });
     return;
   }
 
-  const order = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
-    orderId,
-  ]);
+  const order = await db.get<Record<string, unknown>>(
+    'SELECT * FROM orders WHERE id = ? AND member_id = ?',
+    [orderId, memberId],
+  );
   if (!order) {
-    res.status(404).json({ error: '订单不存在' });
+    res.status(404).json({ error: '订单不存在或无权操作他人订单' });
     return;
   }
 
@@ -437,26 +625,40 @@ router.post('/orders/:id/status', async (req, res) => {
   await db.transaction(async (tx) => {
     let trackingNo = String(order.tracking_no || '');
     let carrier = String(order.carrier || '');
-    if (status === 'to_receive' && !trackingNo) {
-      carrier = '顺丰速运';
-      trackingNo = `SF1689${Math.floor(100000 + Math.random() * 899999)}`;
-    }
     if (status === 'to_ship' && order.status === 'unpaid') {
       const earned = Math.floor(Number(order.total) / 2);
       if (earned > 0) {
-        await tx.run('UPDATE members SET points = points + ? WHERE id = ?', [
-          earned,
-          String(order.member_id),
-        ]);
+        await tx.run('UPDATE members SET points = points + ? WHERE id = ?', [earned, memberId]);
         await tx.run(
           'INSERT INTO points_logs (member_id, delta, reason, created_at) VALUES (?, ?, ?, ?)',
-          [String(order.member_id), earned, `支付订单 ${orderId} 赠送积分`, ts],
+          [memberId, earned, `支付订单 ${orderId} 赠送积分`, ts],
         );
       }
+      await tx.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'paid', '支付成功 · 仓库配货中', '成都直营中心仓', '支付已确认，仓库正在按尺码拣货打包', ?)`,
+        [orderId, ts],
+      );
+    }
+    if (status === 'to_receive' && !trackingNo) {
+      carrier = '顺丰速运';
+      trackingNo = `SF1689${Math.floor(100000 + Math.random() * 899999)}`;
+      await tx.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'shipped', '商家已发货 · 快递已揽件', '成都市双流转运中心', ?, ?)`,
+        [orderId, `${carrier}已揽收包裹，运单号 ${trackingNo}`, ts],
+      );
+    }
+    if (status === 'completed') {
+      await tx.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'signed', '买家已确认签收', ?, '交易完成，感谢选购跃浪体育正品装备！', ?)`,
+        [orderId, String(order.address_region || '收货地'), ts],
+      );
     }
     await tx.run(
-      'UPDATE orders SET status = ?, carrier = ?, tracking_no = ?, refund_reason = ?, updated_at = ? WHERE id = ?',
-      [status, carrier, trackingNo, refundReason || String(order.refund_reason || ''), ts, orderId],
+      'UPDATE orders SET status = ?, carrier = ?, tracking_no = ?, updated_at = ? WHERE id = ?',
+      [status, carrier, trackingNo, ts, orderId],
     );
   });
 
@@ -467,31 +669,144 @@ router.post('/orders/:id/status', async (req, res) => {
   res.json({ order: mapped });
 });
 
-// POST /api/store/groupbuy
-router.post('/groupbuy', async (req, res) => {
+// ==================== BUYER AFTER-SALES LIFECYCLE ====================
+router.post('/after-sales', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const { orgName, contact, quantityRange } = req.body as {
-    orgName?: string;
-    contact?: string;
-    quantityRange?: string;
+  const memberId = req.customer!.memberId;
+  const { orderId, type, reason, description } = req.body as {
+    orderId?: string;
+    type?: 'refund_only' | 'return_refund' | 'exchange';
+    reason?: string;
+    description?: string;
   };
-  if (!orgName?.trim() || !contact?.trim()) {
-    res.status(400).json({ error: '请填写俱乐部名称和联系方式' });
+  if (!orderId || !type || !reason?.trim()) {
+    res.status(400).json({ error: '请选择售后类型和申请原因' });
     return;
   }
-  const id = `lead-${Date.now()}`;
-  await db.run(
-    `INSERT INTO group_buy_leads (id, org_name, contact, quantity_range, status, admin_note, created_at)
-     VALUES (?, ?, ?, ?, 'new', '', ?)`,
-    [id, orgName.trim(), contact.trim(), quantityRange || '20-50 套', nowFormatted()],
+
+  const order = await db.get<Record<string, unknown>>(
+    'SELECT * FROM orders WHERE id = ? AND member_id = ?',
+    [orderId, memberId],
   );
-  res.status(201).json({ ok: true, id });
+  if (!order) {
+    res.status(404).json({ error: '订单不存在或无权操作' });
+    return;
+  }
+  if (!['to_ship', 'to_receive', 'completed'].includes(String(order.status))) {
+    res.status(400).json({ error: '当前订单状态不支持发起售后' });
+    return;
+  }
+
+  const existingActive = await db.get<{ id: string }>(
+    "SELECT id FROM after_sales WHERE order_id = ? AND status IN ('pending', 'approved_wait_return', 'buyer_returned')",
+    [orderId],
+  );
+  if (existingActive) {
+    res.status(400).json({ error: '该订单已有正在处理中的售后工单' });
+    return;
+  }
+
+  const asId = `AS${Date.now().toString().slice(-8)}`;
+  const ts = nowFormatted();
+  const typeLabel =
+    type === 'refund_only' ? '仅退款' : type === 'exchange' ? '免费换货' : '退货退款';
+
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO after_sales (
+        id, order_id, member_id, type, reason, description, refund_amount,
+        status, return_carrier, return_tracking_no, merchant_reply, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', '', '', ?, ?)`,
+      [
+        asId,
+        orderId,
+        memberId,
+        type,
+        reason.trim(),
+        description?.trim() || '',
+        Number(order.total),
+        ts,
+        ts,
+      ],
+    );
+    await tx.run(
+      "UPDATE orders SET status = 'refund', refund_reason = ?, updated_at = ? WHERE id = ?",
+      [`[${typeLabel}] ${reason.trim()}${description?.trim() ? `：${description.trim()}` : ''}`, ts, orderId],
+    );
+  });
+
+  res.status(201).json({ ok: true, id: asId });
+});
+
+// Buyer submits return courier tracking number once merchant approves return/exchange
+router.post('/after-sales/:id/return-ship', async (req: CustomerRequest, res) => {
+  const db = getDb();
+  const memberId = req.customer!.memberId;
+  const id = String(req.params.id);
+  const { carrier, trackingNo } = req.body as { carrier?: string; trackingNo?: string };
+  if (!trackingNo?.trim()) {
+    res.status(400).json({ error: '请填写寄回物流单号' });
+    return;
+  }
+
+  const ticket = await db.get<Record<string, unknown>>(
+    'SELECT * FROM after_sales WHERE id = ? AND member_id = ?',
+    [id, memberId],
+  );
+  if (!ticket) {
+    res.status(404).json({ error: '售后工单不存在' });
+    return;
+  }
+  if (String(ticket.status) !== 'approved_wait_return') {
+    res.status(400).json({ error: '当前工单状态无需填写寄回单号' });
+    return;
+  }
+
+  await db.run(
+    "UPDATE after_sales SET status = 'buyer_returned', return_carrier = ?, return_tracking_no = ?, updated_at = ? WHERE id = ?",
+    [carrier || '顺丰速运', trackingNo.trim(), nowFormatted(), id],
+  );
+  res.json({ ok: true });
+});
+
+// Buyer cancels a pending after-sale ticket
+router.post('/after-sales/:id/cancel', async (req: CustomerRequest, res) => {
+  const db = getDb();
+  const memberId = req.customer!.memberId;
+  const id = String(req.params.id);
+  const ticket = await db.get<Record<string, unknown>>(
+    'SELECT * FROM after_sales WHERE id = ? AND member_id = ?',
+    [id, memberId],
+  );
+  if (!ticket || String(ticket.status) !== 'pending') {
+    res.status(400).json({ error: '仅待审核状态的售后申请可以撤销' });
+    return;
+  }
+
+  const order = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
+    String(ticket.order_id),
+  ]);
+  const restoreStatus = order?.tracking_no ? 'to_receive' : 'to_ship';
+  const ts = nowFormatted();
+
+  await db.transaction(async (tx) => {
+    await tx.run("UPDATE after_sales SET status = 'cancelled', updated_at = ? WHERE id = ?", [
+      ts,
+      id,
+    ]);
+    await tx.run("UPDATE orders SET status = ?, refund_reason = '', updated_at = ? WHERE id = ?", [
+      restoreStatus,
+      ts,
+      String(ticket.order_id),
+    ]);
+  });
+  res.json({ ok: true });
 });
 
 // POST /api/store/distributor
-router.post('/distributor', async (req, res) => {
+router.post('/distributor', async (req: CustomerRequest, res) => {
   const db = getDb();
-  const memberId = getMemberId(req);
+  const memberId = req.customer!.memberId;
   const { name, phone, team } = req.body as { name?: string; phone?: string; team?: string };
   if (!name?.trim() || !phone?.trim()) {
     res.status(400).json({ error: '请填写姓名和联系电话' });

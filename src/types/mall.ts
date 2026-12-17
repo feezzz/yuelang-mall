@@ -96,11 +96,57 @@ export interface OrderItemSnapshot {
   quantity: number;
 }
 
+export type LogisticsStatusCode =
+  | 'ordered'
+  | 'paid'
+  | 'packed'
+  | 'shipped'
+  | 'in_transit'
+  | 'out_for_delivery'
+  | 'signed';
+
+export interface LogisticsNode {
+  id: number;
+  statusCode: LogisticsStatusCode | string;
+  title: string;
+  location: string;
+  description: string;
+  createdAt: string;
+}
+
+export type AfterSaleType = 'refund_only' | 'return_refund' | 'exchange';
+
+export type AfterSaleStatus =
+  | 'pending'
+  | 'approved_wait_return'
+  | 'buyer_returned'
+  | 'completed'
+  | 'rejected'
+  | 'cancelled';
+
+export interface AfterSaleTicket {
+  id: string;
+  orderId: string;
+  memberId: string;
+  type: AfterSaleType | string;
+  reason: string;
+  description: string;
+  refundAmount: number;
+  status: AfterSaleStatus | string;
+  returnCarrier: string;
+  returnTrackingNo: string;
+  merchantReply: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Order {
   id: string;
   createdAt: string;
   status: OrderStatus;
   items: OrderItemSnapshot[];
+  logistics?: LogisticsNode[];
+  afterSale?: AfterSaleTicket | null;
   subtotal: number;
   discount: number;
   couponDiscount: number;
@@ -145,6 +191,10 @@ export type SubView =
 
 export type ActiveModal =
   | { type: 'none' }
+  | { type: 'auth' }
+  | { type: 'favorites' }
+  | { type: 'logistics'; orderId: string }
+  | { type: 'after_sale'; orderId: string }
   | { type: 'activate' }
   | { type: 'checkin' }
   | { type: 'service' }

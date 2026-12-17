@@ -45,7 +45,7 @@ export function getDb(): DbClient {
   return dbInstance;
 }
 
-const SCHEMA_VERSION = 'v3';
+const SCHEMA_VERSION = 'v4';
 
 export async function initDb(): Promise<DbClient> {
   if (dbInstance) return dbInstance;
@@ -99,6 +99,7 @@ async function runSafeMigrations(db: DbClient) {
     'expires_at',
     db.dialect === 'mysql' ? "VARCHAR(191) NOT NULL DEFAULT ''" : "TEXT NOT NULL DEFAULT ''",
   );
+  await ensureColumnAsync(db, 'members', 'password_hash', "TEXT NOT NULL DEFAULT ''");
 
   // Migrate legacy SQLite system_settings(key, value) column names if created by an older local DB
   if (db.dialect === 'sqlite') {
@@ -118,6 +119,21 @@ async function runSafeMigrations(db: DbClient) {
     }
   }
 
+  // Ensure default demo member has login credentials (13800136029 / 123456) for 1-click demo login
+  const demoMember = await db.get<Record<string, unknown>>(
+    "SELECT id, phone, password_hash FROM members WHERE id = 'member-default'",
+  );
+  if (demoMember && (!demoMember.password_hash || !demoMember.phone)) {
+    const demoHash = bcrypt.hashSync('123456', 8);
+    await db.run(
+      "UPDATE members SET phone = CASE WHEN phone = '' THEN '13800136029' ELSE phone END, password_hash = CASE WHEN password_hash = '' THEN ? ELSE password_hash END WHERE id = 'member-default'",
+      [demoHash],
+    );
+  }
+
+  // Backfill realistic logistics timeline & after-sale tickets if tables are empty
+  await seedLogisticsAndAfterSales(db);
+
   // Ensure default system settings exist across all dialects
   const existingExpire = await getSystemSetting(db, 'order_expire_minutes');
   if (!existingExpire) {
@@ -126,6 +142,77 @@ async function runSafeMigrations(db: DbClient) {
   const existingName = await getSystemSetting(db, 'store_name');
   if (!existingName) {
     await upsertSystemSetting(db, 'store_name', '跃浪体育');
+  }
+}
+
+async function seedLogisticsAndAfterSales(db: DbClient) {
+  const logCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM order_logistics');
+  if (Number(logCount?.c || 0) === 0) {
+    const existingOrders = await db.all<Record<string, unknown>>('SELECT * FROM orders');
+    for (const o of existingOrders) {
+      const oid = String(o.id);
+      const status = String(o.status);
+      const created = String(o.created_at);
+      await db.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'ordered', '订单已提交', '跃浪体育商城', '系统已接单，锁定商品库存', ?)`,
+        [oid, created],
+      );
+      if (status !== 'unpaid' && status !== 'cancelled') {
+        await db.run(
+          `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+           VALUES (?, 'paid', '支付成功 · 仓库配货中', '成都直营中心仓', '支付已确认，仓库正在按规格拣货打包', ?)`,
+          [oid, created],
+        );
+      }
+      if (o.tracking_no) {
+        const carrier = String(o.carrier || '顺丰速运');
+        const no = String(o.tracking_no);
+        await db.run(
+          `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+           VALUES (?, 'shipped', '商家已发货 · 快递已揽件', '成都市双流航空转运中心', ?, ?)`,
+          [oid, `${carrier}已揽收包裹，运单号 ${no}`, created],
+        );
+        await db.run(
+          `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+           VALUES (?, 'in_transit', '干线运输中', '成都转运中心 → 目的地分拨中心', '快件已装车发出，预计次日送达', ?)`,
+          [oid, String(o.updated_at || created)],
+        );
+      }
+      if (status === 'completed') {
+        await db.run(
+          `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+           VALUES (?, 'signed', '已签收', ?, '包裹已确认签收，感谢选购跃浪体育！', ?)`,
+          [oid, String(o.address_region || '收货地'), String(o.updated_at || created)],
+        );
+      }
+    }
+  }
+
+  const asCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM after_sales');
+  if (Number(asCount?.c || 0) === 0) {
+    const refundOrders = await db.all<Record<string, unknown>>(
+      "SELECT * FROM orders WHERE status = 'refund'",
+    );
+    for (const o of refundOrders) {
+      const oid = String(o.id);
+      const ts = String(o.updated_at || o.created_at);
+      await db.run(
+        `INSERT INTO after_sales (
+          id, order_id, member_id, type, reason, description, refund_amount,
+          status, return_carrier, return_tracking_no, merchant_reply, created_at, updated_at
+        ) VALUES (?, ?, ?, 'return_refund', '买错尺码/度数', ?, ?, 'pending', '', '', '', ?, ?)`,
+        [
+          `AS-${oid.slice(-6)}`,
+          oid,
+          String(o.member_id),
+          String(o.refund_reason || '申请退货退款'),
+          Number(o.total),
+          ts,
+          ts,
+        ],
+      );
+    }
   }
 }
 
@@ -241,24 +328,40 @@ async function seedIfEmpty(db: DbClient) {
   const memberCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM members');
   if (Number(memberCount?.c || 0) === 0) {
     const ts = nowFormatted();
+    const demoPassHash = bcrypt.hashSync('123456', 8);
     await db.run(
       `INSERT INTO members (
-        id, openid, nickname, phone, is_activated, level_name, discount_rate,
+        id, openid, nickname, phone, password_hash, is_activated, level_name, discount_rate,
         points, checked_in_date, check_in_streak, is_distributor, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ['member-default', 'wx_openid_demo_visitor', '微信用户', '', 0, '普通游客', 1.0, 0, '', 0, 0, ts],
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'member-default',
+        'wx_openid_demo_visitor',
+        '林思远（演示号）',
+        '13800136029',
+        demoPassHash,
+        0,
+        '普通会员',
+        1.0,
+        0,
+        '',
+        0,
+        0,
+        ts,
+      ],
     );
     for (const m of SEED_EXTRA_MEMBERS) {
       await db.run(
         `INSERT INTO members (
-          id, openid, nickname, phone, is_activated, level_name, discount_rate,
+          id, openid, nickname, phone, password_hash, is_activated, level_name, discount_rate,
           points, checked_in_date, check_in_streak, is_distributor, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           m.id,
           m.openid,
           m.nickname,
           m.phone,
+          demoPassHash,
           m.is_activated,
           m.level_name,
           m.discount_rate,
@@ -375,6 +478,9 @@ async function seedIfEmpty(db: DbClient) {
 export async function resetDatabase() {
   const db = getDb();
   const tables = [
+    'after_sales',
+    'order_logistics',
+    'member_favorites',
     'order_items',
     'orders',
     'member_coupons',
@@ -391,6 +497,7 @@ export async function resetDatabase() {
     await db.run(`DELETE FROM ${t}`);
   }
   await seedIfEmpty(db);
+  await seedLogisticsAndAfterSales(db);
 }
 
 // Row mappers
@@ -465,10 +572,20 @@ export async function mapOrdersWithItems(
   // Single batched IN query instead of N+1 sequential queries per order!
   const orderIds = orderRows.map((o) => String(o.id));
   const placeholders = orderIds.map(() => '?').join(', ');
-  const allItemsRaw = await db.all<Record<string, unknown>>(
-    `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id ASC`,
-    orderIds,
-  );
+  const [allItemsRaw, allLogsRaw, allAfterSalesRaw] = await Promise.all([
+    db.all<Record<string, unknown>>(
+      `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id ASC`,
+      orderIds,
+    ),
+    db.all<Record<string, unknown>>(
+      `SELECT * FROM order_logistics WHERE order_id IN (${placeholders}) ORDER BY id DESC`,
+      orderIds,
+    ),
+    db.all<Record<string, unknown>>(
+      `SELECT * FROM after_sales WHERE order_id IN (${placeholders}) ORDER BY created_at DESC`,
+      orderIds,
+    ),
+  ]);
 
   const itemsByOrder = new Map<
     string,
@@ -482,7 +599,6 @@ export async function mapOrdersWithItems(
       quantity: number;
     }[]
   >();
-
   for (const it of allItemsRaw) {
     const oid = String(it.order_id);
     const list = itemsByOrder.get(oid) ?? [];
@@ -498,6 +614,70 @@ export async function mapOrdersWithItems(
     itemsByOrder.set(oid, list);
   }
 
+  const logsByOrder = new Map<
+    string,
+    {
+      id: number;
+      statusCode: string;
+      title: string;
+      location: string;
+      description: string;
+      createdAt: string;
+    }[]
+  >();
+  for (const lg of allLogsRaw) {
+    const oid = String(lg.order_id);
+    const list = logsByOrder.get(oid) ?? [];
+    list.push({
+      id: Number(lg.id),
+      statusCode: String(lg.status_code),
+      title: String(lg.title),
+      location: String(lg.location || ''),
+      description: String(lg.description),
+      createdAt: String(lg.created_at),
+    });
+    logsByOrder.set(oid, list);
+  }
+
+  const afterSaleByOrder = new Map<
+    string,
+    {
+      id: string;
+      orderId: string;
+      memberId: string;
+      type: string;
+      reason: string;
+      description: string;
+      refundAmount: number;
+      status: string;
+      returnCarrier: string;
+      returnTrackingNo: string;
+      merchantReply: string;
+      createdAt: string;
+      updatedAt: string;
+    }
+  >();
+  for (const asRow of allAfterSalesRaw) {
+    const oid = String(asRow.order_id);
+    if (!afterSaleByOrder.has(oid)) {
+      afterSaleByOrder.set(oid, {
+        id: String(asRow.id),
+        orderId: oid,
+        memberId: String(asRow.member_id),
+        type: String(asRow.type),
+        reason: String(asRow.reason),
+        description: String(asRow.description || ''),
+        refundAmount: Number(asRow.refund_amount),
+        status: String(asRow.status),
+        returnCarrier: String(asRow.return_carrier || ''),
+        returnTrackingNo: String(asRow.return_tracking_no || ''),
+        merchantReply: String(asRow.merchant_reply || ''),
+        createdAt: String(asRow.created_at),
+        updatedAt: String(asRow.updated_at),
+      });
+    }
+  }
+
   return orderRows.map((o) => {
     const oid = String(o.id);
     return {
@@ -507,6 +687,8 @@ export async function mapOrdersWithItems(
       updatedAt: String(o.updated_at),
       status: String(o.status),
       items: itemsByOrder.get(oid) ?? [],
+      logistics: logsByOrder.get(oid) ?? [],
+      afterSale: afterSaleByOrder.get(oid) ?? null,
       subtotal: Number(o.subtotal),
       discount: Number(o.discount),
       couponDiscount: Number(o.coupon_discount),

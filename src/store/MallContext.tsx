@@ -4,12 +4,12 @@ import {
   DEFAULT_ADDRESSES,
   HERO_SLIDES as FALLBACK_BANNERS,
   HeroSlide,
-  INITIAL_COUPONS,
 } from '../data/content';
 import { PRODUCTS as FALLBACK_PRODUCTS } from '../data/products';
-import { storeApi } from '../services/api';
+import { getCustomerToken, setCustomerToken, storeApi } from '../services/api';
 import {
   ActiveModal,
+  AfterSaleType,
   BrandItem,
   CartItem,
   CatalogFilter,
@@ -27,13 +27,11 @@ const CART_STORAGE_KEY = 'yuelang_mall_cart_v2';
 
 interface LocalCartState {
   cart: CartItem[];
-  favorites: string[];
   selectedAddressId: string;
 }
 
 const DEFAULT_LOCAL: LocalCartState = {
   cart: [],
-  favorites: [],
   selectedAddressId: DEFAULT_ADDRESSES[0].id,
 };
 
@@ -47,11 +45,11 @@ function loadLocalCart(): LocalCartState {
   }
 }
 
-const DEFAULT_MEMBER: MemberState = {
+const GUEST_MEMBER: MemberState = {
   isActivated: false,
-  nickname: '微信用户',
+  nickname: '未登录访客',
   phone: '',
-  levelName: '普通游客',
+  levelName: '游客',
   discountRate: 1,
   points: 0,
   checkedInToday: false,
@@ -69,6 +67,14 @@ interface MallContextValue {
   products: Product[];
   getProduct: (id: string) => Product | undefined;
   refreshStore: () => Promise<void>;
+
+  // Customer Auth
+  isLoggedIn: boolean;
+  loginCustomer: (phone: string, password: string) => Promise<boolean>;
+  registerCustomer: (phone: string, password: string, nickname?: string) => Promise<boolean>;
+  demoLoginCustomer: () => Promise<boolean>;
+  logoutCustomer: () => void;
+  requireLogin: (actionLabel?: string) => boolean;
 
   // Navigation
   activeTab: MainTab;
@@ -106,7 +112,7 @@ interface MallContextValue {
   removeCartItem: (key: string) => void;
   cartTotalCount: number;
 
-  // Member & Marketing actions (Backed by SQLite API)
+  // Protected Member, Favorites & After-Sales actions (Backed by DB API)
   activateMember: (phone: string, nickname?: string) => Promise<void>;
   performCheckIn: () => Promise<boolean>;
   redeemPointsItem: (item: {
@@ -118,16 +124,24 @@ interface MallContextValue {
   applyDistributor: (name: string, phone: string, team: string) => Promise<void>;
   submitGroupBuyLead: (orgName: string, contact: string, quantityRange: string) => Promise<boolean>;
   updateNickname: (nickname: string) => Promise<void>;
-  toggleFavorite: (productId: string) => void;
+  toggleFavorite: (productId: string) => Promise<void>;
 
-  // Order actions (Backed by SQLite API)
+  // Order & After-Sales actions
   placeOrder: (params: {
     items: CartItem[];
     couponId?: string;
     remark?: string;
     payImmediately: boolean;
   }) => Promise<Order | null>;
-  updateOrderStatus: (orderId: string, nextStatus: OrderStatus, refundReason?: string) => Promise<void>;
+  updateOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
+  createAfterSale: (params: {
+    orderId: string;
+    type: AfterSaleType;
+    reason: string;
+    description?: string;
+  }) => Promise<boolean>;
+  submitReturnShip: (ticketId: string, carrier: string, trackingNo: string) => Promise<boolean>;
+  cancelAfterSale: (ticketId: string) => Promise<boolean>;
 
   // Toast & Demo utilities
   toastMessage: string | null;
@@ -147,13 +161,15 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
   const [brands, setBrands] = useState<BrandItem[]>(FALLBACK_BRANDS);
   const [banners, setBanners] = useState<HeroSlide[]>(FALLBACK_BANNERS);
   const [products, setProducts] = useState<Product[]>(FALLBACK_PRODUCTS);
-  const [member, setMember] = useState<MemberState>(DEFAULT_MEMBER);
-  const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
+  const [member, setMember] = useState<MemberState>(GUEST_MEMBER);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => Boolean(getCustomerToken()));
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [favorites, setFavorites] = useState<string[]>([]);
 
   const [activeTab, setActiveTabState] = useState<MainTab>('home');
   const [viewStack, setViewStack] = useState<SubView[]>([]);
-  const [activeModal, setActiveModal] = useState<ActiveModal>({ type: 'none' });
+  const [activeModal, setActiveModalState] = useState<ActiveModal>({ type: 'none' });
   const [skuSheetProduct, setSkuSheetProduct] = useState<Product | null>(null);
   const [skuSheetMode, setSkuSheetMode] = useState<'cart' | 'buy'>('cart');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -182,9 +198,20 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
       setBrands(data.brands.length > 0 ? data.brands : FALLBACK_BRANDS);
       setBanners(data.banners.length > 0 ? data.banners : FALLBACK_BANNERS);
       setProducts(data.products);
-      setMember(data.member);
-      setCoupons(data.coupons);
-      setOrders(data.orders);
+      if (data.member) {
+        setMember(data.member);
+        setIsLoggedIn(true);
+        setCoupons(data.coupons);
+        setOrders(data.orders);
+        setFavorites(data.favorites ?? []);
+      } else {
+        setMember(GUEST_MEMBER);
+        setIsLoggedIn(false);
+        setCoupons([]);
+        setOrders([]);
+        setFavorites([]);
+        if (getCustomerToken()) setCustomerToken(null);
+      }
       if (data.dbDialect) setDbDialect(data.dbDialect);
       setIsBackendConnected(true);
     } catch {
@@ -196,7 +223,6 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshStore();
-    // Auto-sync when returning to this browser tab (e.g. after editing in /admin)
     const onFocus = () => {
       void refreshStore();
     };
@@ -204,10 +230,103 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('focus', onFocus);
   }, [refreshStore]);
 
-  const getProduct = useCallback(
-    (id: string) => products.find((p) => p.id === id),
-    [products],
+  const requireLogin = useCallback(
+    (actionLabel?: string) => {
+      if (isLoggedIn) return true;
+      setActiveModalState({ type: 'auth' });
+      if (actionLabel) showToast(`请先登录后再${actionLabel}`);
+      return false;
+    },
+    [isLoggedIn, showToast],
   );
+
+  const setActiveModal = useCallback(
+    (modal: ActiveModal) => {
+      const protectedModals = [
+        'activate',
+        'checkin',
+        'coupons',
+        'points_mall',
+        'distributor',
+        'profile',
+        'favorites',
+        'logistics',
+        'after_sale',
+      ];
+      if (protectedModals.includes(modal.type) && !isLoggedIn) {
+        setActiveModalState({ type: 'auth' });
+        showToast('请先登录会员账号');
+        return;
+      }
+      setActiveModalState(modal);
+    },
+    [isLoggedIn, showToast],
+  );
+
+  const loginCustomer = useCallback(
+    async (phone: string, password: string) => {
+      try {
+        const res = await storeApi.login({ phone, password });
+        setCustomerToken(res.token);
+        setIsLoggedIn(true);
+        await refreshStore();
+        setActiveModalState({ type: 'none' });
+        showToast(`欢迎回来，${res.member.nickname}！`);
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '登录失败');
+        return false;
+      }
+    },
+    [refreshStore, showToast],
+  );
+
+  const registerCustomer = useCallback(
+    async (phone: string, password: string, nickname?: string) => {
+      try {
+        const res = await storeApi.register({ phone, password, nickname });
+        setCustomerToken(res.token);
+        setIsLoggedIn(true);
+        await refreshStore();
+        setActiveModalState({ type: 'none' });
+        showToast('注册成功！已赠送 50 迎新积分与 ¥20 满减券');
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '注册失败');
+        return false;
+      }
+    },
+    [refreshStore, showToast],
+  );
+
+  const demoLoginCustomer = useCallback(async () => {
+    try {
+      const res = await storeApi.demoLogin();
+      setCustomerToken(res.token);
+      setIsLoggedIn(true);
+      await refreshStore();
+      setActiveModalState({ type: 'none' });
+      showToast(`已一键登录演示账号：${res.member.nickname}`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '演示账号登录失败');
+      return false;
+    }
+  }, [refreshStore, showToast]);
+
+  const logoutCustomer = useCallback(() => {
+    setCustomerToken(null);
+    setIsLoggedIn(false);
+    setMember(GUEST_MEMBER);
+    setCoupons([]);
+    setOrders([]);
+    setFavorites([]);
+    setViewStack([]);
+    setActiveModalState({ type: 'none' });
+    showToast('已退出登录');
+  }, [showToast]);
+
+  const getProduct = useCallback((id: string) => products.find((p) => p.id === id), [products]);
 
   const subView: SubView = viewStack.length > 0 ? viewStack[viewStack.length - 1] : { type: 'none' };
 
@@ -226,10 +345,21 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
 
   const openList = useCallback((filter: CatalogFilter) => pushView({ type: 'list', filter }), [pushView]);
   const openProductDetail = useCallback((productId: string) => pushView({ type: 'detail', productId }), [pushView]);
-  const openCheckout = useCallback((directItems?: CartItem[]) => pushView({ type: 'checkout', directItems }), [pushView]);
+
+  const openCheckout = useCallback(
+    (directItems?: CartItem[]) => {
+      if (!requireLogin('结算下单')) return;
+      pushView({ type: 'checkout', directItems });
+    },
+    [pushView, requireLogin],
+  );
+
   const openOrders = useCallback(
-    (initialStatus: OrderStatus | 'all' = 'all') => pushView({ type: 'orders', initialStatus }),
-    [pushView],
+    (initialStatus: OrderStatus | 'all' = 'all') => {
+      if (!requireLogin('查看订单')) return;
+      pushView({ type: 'orders', initialStatus });
+    },
+    [pushView, requireLogin],
   );
 
   const openSkuSheet = useCallback((product: Product, mode: 'cart' | 'buy' = 'cart') => {
@@ -290,8 +420,23 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
+  const toggleFavorite = useCallback(
+    async (productId: string) => {
+      if (!requireLogin('收藏商品')) return;
+      try {
+        const res = await storeApi.toggleFavorite(productId);
+        setFavorites(res.favorites);
+        showToast(res.favorited ? '已收藏，可在「会员中心 → 我的收藏」查看' : '已取消收藏');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '收藏操作失败');
+      }
+    },
+    [requireLogin, showToast],
+  );
+
   const activateMember = useCallback(
     async (phone: string, nickname?: string) => {
+      if (!requireLogin('激活会员')) return;
       try {
         await storeApi.activateMember(phone, nickname);
         await refreshStore();
@@ -300,10 +445,11 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         showToast(err instanceof Error ? err.message : '会员激活失败');
       }
     },
-    [refreshStore, showToast],
+    [refreshStore, requireLogin, showToast],
   );
 
   const performCheckIn = useCallback(async () => {
+    if (!requireLogin('每日签到')) return false;
     try {
       const res = await storeApi.checkIn();
       await refreshStore();
@@ -317,7 +463,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
       showToast(err instanceof Error ? err.message : '签到失败');
       return false;
     }
-  }, [refreshStore, showToast]);
+  }, [refreshStore, requireLogin, showToast]);
 
   const redeemPointsItem = useCallback(
     async (item: {
@@ -326,6 +472,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
       couponAmount?: number;
       couponMinSpend?: number;
     }) => {
+      if (!requireLogin('积分兑换')) return false;
       try {
         await storeApi.redeemPoints(item);
         await refreshStore();
@@ -336,11 +483,12 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [refreshStore, showToast],
+    [refreshStore, requireLogin, showToast],
   );
 
   const applyDistributor = useCallback(
     async (name: string, phone: string, team: string) => {
+      if (!requireLogin('申请分销员')) return;
       try {
         await storeApi.applyDistributor({ name, phone, team });
         await refreshStore();
@@ -349,7 +497,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         showToast(err instanceof Error ? err.message : '提交失败');
       }
     },
-    [refreshStore, showToast],
+    [refreshStore, requireLogin, showToast],
   );
 
   const submitGroupBuyLead = useCallback(
@@ -368,7 +516,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
 
   const updateNickname = useCallback(
     async (nickname: string) => {
-      if (!nickname.trim()) return;
+      if (!nickname.trim() || !requireLogin('修改昵称')) return;
       try {
         await storeApi.updateProfile(nickname.trim());
         await refreshStore();
@@ -377,23 +525,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         showToast(err instanceof Error ? err.message : '更新失败');
       }
     },
-    [refreshStore, showToast],
-  );
-
-  const toggleFavorite = useCallback(
-    (productId: string) => {
-      setLocalState((prev) => {
-        const exists = prev.favorites.includes(productId);
-        showToast(exists ? '已取消收藏' : '已加入收藏');
-        return {
-          ...prev,
-          favorites: exists
-            ? prev.favorites.filter((id) => id !== productId)
-            : [...prev.favorites, productId],
-        };
-      });
-    },
-    [showToast],
+    [refreshStore, requireLogin, showToast],
   );
 
   const setSelectedAddressId = useCallback((id: string) => {
@@ -412,6 +544,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
       remark?: string;
       payImmediately: boolean;
     }): Promise<Order | null> => {
+      if (!requireLogin('提交订单')) return null;
       const address =
         DEFAULT_ADDRESSES.find((a) => a.id === localState.selectedAddressId) ??
         DEFAULT_ADDRESSES[0];
@@ -445,20 +578,21 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [localState.selectedAddressId, refreshStore, showToast],
+    [localState.selectedAddressId, refreshStore, requireLogin, showToast],
   );
 
   const updateOrderStatus = useCallback(
-    async (orderId: string, nextStatus: OrderStatus, refundReason?: string) => {
+    async (orderId: string, nextStatus: OrderStatus) => {
+      if (!requireLogin('操作订单')) return;
       try {
-        await storeApi.updateOrderStatus(orderId, nextStatus, refundReason);
+        await storeApi.updateOrderStatus(orderId, nextStatus);
         await refreshStore();
         const messages: Record<OrderStatus, string> = {
           unpaid: '订单已更新',
           to_ship: '模拟微信支付成功，等待商家后台发货',
           to_receive: '商家已发货（顺丰速运）',
-          completed: '已确认收货，感谢选购跃浪体育！',
-          refund: '已提交退款/售后申请，商家后台将尽快审核',
+          completed: '已确认签收，感谢选购跃浪体育！',
+          refund: '已提交售后',
           cancelled: '订单已取消',
         };
         showToast(messages[nextStatus]);
@@ -466,15 +600,68 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         showToast(err instanceof Error ? err.message : '操作失败');
       }
     },
-    [refreshStore, showToast],
+    [refreshStore, requireLogin, showToast],
+  );
+
+  const createAfterSale = useCallback(
+    async (params: {
+      orderId: string;
+      type: AfterSaleType;
+      reason: string;
+      description?: string;
+    }) => {
+      if (!requireLogin('申请售后')) return false;
+      try {
+        await storeApi.createAfterSale(params);
+        await refreshStore();
+        showToast('售后申请已提交，商家后台将尽快审核');
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '提交售后失败');
+        return false;
+      }
+    },
+    [refreshStore, requireLogin, showToast],
+  );
+
+  const submitReturnShip = useCallback(
+    async (ticketId: string, carrier: string, trackingNo: string) => {
+      if (!requireLogin('填写退货单号')) return false;
+      try {
+        await storeApi.submitReturnShip(ticketId, carrier, trackingNo);
+        await refreshStore();
+        showToast('退货寄回单号已提交，等待商家验货签收');
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '提交失败');
+        return false;
+      }
+    },
+    [refreshStore, requireLogin, showToast],
+  );
+
+  const cancelAfterSale = useCallback(
+    async (ticketId: string) => {
+      if (!requireLogin('撤销售后')) return false;
+      try {
+        await storeApi.cancelAfterSale(ticketId);
+        await refreshStore();
+        showToast('已撤销售后申请，订单状态已恢复');
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '撤销失败');
+        return false;
+      }
+    },
+    [refreshStore, requireLogin, showToast],
   );
 
   const resetDemoData = useCallback(() => {
     setLocalState(DEFAULT_LOCAL);
     setViewStack([]);
     setActiveTabState('home');
-    setActiveModal({ type: 'none' });
-    showToast('已清空本地购物车（如需重置数据库请在管理后台点击重置）');
+    setActiveModalState({ type: 'none' });
+    showToast('已清空本地购物车');
   }, [showToast]);
 
   const seedSampleCartAndOrder = useCallback(() => {
@@ -502,7 +689,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
         },
       ],
     }));
-    showToast('已往购物车加入 2 件热销商品，可直接体验下单并到后台发货');
+    showToast('已往购物车加入 2 件热销商品');
   }, [products, showToast]);
 
   const cartTotalCount = useMemo(
@@ -519,6 +706,12 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     products,
     getProduct,
     refreshStore,
+    isLoggedIn,
+    loginCustomer,
+    registerCustomer,
+    demoLoginCustomer,
+    logoutCustomer,
+    requireLogin,
     activeTab,
     setActiveTab,
     subView,
@@ -537,7 +730,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     member,
     coupons,
     orders,
-    favorites: localState.favorites,
+    favorites,
     addresses: DEFAULT_ADDRESSES,
     selectedAddressId: localState.selectedAddressId,
     setSelectedAddressId,
@@ -556,6 +749,9 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     toggleFavorite,
     placeOrder,
     updateOrderStatus,
+    createAfterSale,
+    submitReturnShip,
+    cancelAfterSale,
     toastMessage,
     showToast,
     resetDemoData,

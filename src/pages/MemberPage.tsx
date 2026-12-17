@@ -4,7 +4,9 @@ import {
   Coins,
   Gem,
   Gift,
+  Heart,
   IdCard,
+  LogOut,
   Package,
   RotateCcw,
   ShoppingBag,
@@ -16,7 +18,16 @@ import { useMall } from '../store/MallContext';
 import { OrderStatus } from '../types/mall';
 
 export function MemberPage() {
-  const { member, coupons, orders, openOrders, setActiveModal } = useMall();
+  const {
+    isLoggedIn,
+    logoutCustomer,
+    member,
+    coupons,
+    favorites,
+    orders,
+    openOrders,
+    setActiveModal,
+  } = useMall();
 
   const availableCoupons = coupons.filter((c) => !c.used).length;
 
@@ -31,6 +42,13 @@ export function MemberPage() {
   ];
 
   const menuItems = [
+    {
+      label: '我的收藏',
+      icon: Heart,
+      iconColor: 'text-[#E12B38]',
+      sub: `${favorites.length} 件装备`,
+      onClick: () => setActiveModal({ type: 'favorites' }),
+    },
     {
       label: member.isDistributor ? '分销员中心（已开通）' : '申请成为分销员',
       icon: Coins,
@@ -69,56 +87,73 @@ export function MemberPage() {
 
   return (
     <div className="min-h-full bg-[#F5F6F8] pb-20">
-      {/* Dark Charcoal Top Profile Card (Matching Screenshot 8) */}
+      {/* Dark Charcoal Top Profile Card */}
       <section className="member-header-bg px-4 pt-5 pb-12 text-white">
-        <div className="flex items-center gap-3.5">
-          <button
-            type="button"
-            onClick={() =>
-              setActiveModal(member.isActivated ? { type: 'profile' } : { type: 'activate' })
-            }
-            className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white/25 bg-gradient-to-br from-sky-100 to-indigo-200 text-[22px] font-black text-[#140B8C] shadow-md"
-          >
-            {member.isActivated ? member.nickname.slice(0, 1) : '泳'}
-          </button>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveModal(isLoggedIn ? { type: 'profile' } : { type: 'auth' })
+              }
+              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border-2 border-white/25 bg-gradient-to-br from-sky-100 to-indigo-200 text-[22px] font-black text-[#140B8C] shadow-md"
+            >
+              {isLoggedIn ? member.nickname.slice(0, 1) : '泳'}
+            </button>
 
-          <div className="min-w-0 flex-1">
-            {member.isActivated ? (
-              <>
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-[17px] font-bold">{member.nickname}</span>
-                  <span className="rounded-full bg-amber-300/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 ring-1 ring-amber-300/40">
-                    {member.levelName}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-slate-300">
-                  {member.phone} · 全场购物享 95 折
-                </p>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setActiveModal({ type: 'activate' })}
-                className="text-left"
-              >
-                <div className="text-[18px] font-semibold tracking-wide text-white">注册/登录</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">
-                  点击一键微信授权，解锁会员专享价
-                </div>
-              </button>
-            )}
+            <div className="min-w-0 flex-1">
+              {isLoggedIn ? (
+                <>
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-[17px] font-bold">{member.nickname}</span>
+                    <span className="shrink-0 rounded-full bg-amber-300/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 ring-1 ring-amber-300/40">
+                      {member.levelName}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-300">
+                    {member.phone || '已登录'} ·{' '}
+                    {member.isActivated ? '全场购物享 95 折' : '激活黑金会员享 95 折'}
+                  </p>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveModal({ type: 'auth' })}
+                  className="text-left"
+                >
+                  <div className="text-[18px] font-semibold tracking-wide text-white">注册 / 登录</div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    登录后同步收藏、订单物流与专属卡券
+                  </div>
+                </button>
+              )}
+            </div>
           </div>
+
+          {isLoggedIn && (
+            <button
+              type="button"
+              onClick={logoutCustomer}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10.5px] font-medium text-slate-200 hover:bg-white/20"
+            >
+              <LogOut size={12} /> 退出
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Gold VIP Banner + Coupons & Points Card (Overlapping dark header like Screenshot 8) */}
+      {/* Gold VIP Banner + Coupons / Points / Favorites Card */}
       <section className="relative -mt-7 px-3">
         <div className="overflow-hidden rounded-xl bg-white shadow-[0_4px_14px_rgba(15,23,42,0.05)]">
           <button
             type="button"
-            onClick={() =>
-              setActiveModal(member.isActivated ? { type: 'coupons' } : { type: 'activate' })
-            }
+            onClick={() => {
+              if (!isLoggedIn) {
+                setActiveModal({ type: 'auth' });
+              } else {
+                setActiveModal(member.isActivated ? { type: 'coupons' } : { type: 'activate' });
+              }
+            }}
             className="vip-card-bg flex w-full items-center justify-between px-4 py-3 text-left"
           >
             <div className="flex items-center gap-2">
@@ -137,28 +172,36 @@ export function MemberPage() {
             </span>
           </button>
 
-          <div className="grid grid-cols-2 divide-x divide-slate-100 py-4">
+          <div className="grid grid-cols-3 divide-x divide-slate-100 py-3.5">
             <button
               type="button"
               onClick={() => setActiveModal({ type: 'coupons' })}
               className="flex flex-col items-center transition-colors hover:bg-slate-50"
             >
-              <span className="text-[20px] font-extrabold text-slate-900">{availableCoupons}</span>
-              <span className="mt-0.5 text-[11.5px] text-slate-500">我的卡券</span>
+              <span className="text-[19px] font-extrabold text-slate-900">{availableCoupons}</span>
+              <span className="mt-0.5 text-[11px] text-slate-500">我的卡券</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveModal({ type: 'points_mall' })}
               className="flex flex-col items-center transition-colors hover:bg-slate-50"
             >
-              <span className="text-[20px] font-extrabold text-slate-900">{member.points}</span>
-              <span className="mt-0.5 text-[11.5px] text-slate-500">积分</span>
+              <span className="text-[19px] font-extrabold text-slate-900">{member.points}</span>
+              <span className="mt-0.5 text-[11px] text-slate-500">积分</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveModal({ type: 'favorites' })}
+              className="flex flex-col items-center transition-colors hover:bg-slate-50"
+            >
+              <span className="text-[19px] font-extrabold text-slate-900">{favorites.length}</span>
+              <span className="mt-0.5 text-[11px] text-slate-500">我的收藏</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* Order Status Card (Matching Screenshot 8) */}
+      {/* Order Status Card */}
       <section className="mt-3 px-3">
         <div className="rounded-xl bg-white px-4 py-3.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
           <button
@@ -196,7 +239,7 @@ export function MemberPage() {
         </div>
       </section>
 
-      {/* Feature Service Menu List (Matching Screenshot 8) */}
+      {/* Feature Service Menu List */}
       <section className="mt-3 px-3">
         <div className="divide-y divide-slate-100 rounded-xl bg-white px-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
           {menuItems.map(({ label, icon: Icon, iconColor, badge, sub, onClick }) => (
