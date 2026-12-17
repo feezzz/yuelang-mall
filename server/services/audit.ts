@@ -1,4 +1,4 @@
-import { getDb, nowFormatted } from '../db/database.ts';
+import { getDb, nowFormatted } from '../db/database.js';
 
 export interface AuditActor {
   username: string;

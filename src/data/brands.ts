@@ -1,4 +1,4 @@
-import { BrandItem } from '../types/mall';
+import type { BrandItem } from '../types/mall.js';
 
 export const BRANDS: BrandItem[] = [
   {

@@ -1,6 +1,6 @@
-import { UPLOADS_DIR, initDb } from './db/database.ts';
-import { startOrderExpiryScheduler } from './jobs/orderExpiry.ts';
-import { createApp } from './app.ts';
+import { UPLOADS_DIR, initDb } from './db/database.js';
+import { startOrderExpiryScheduler } from './jobs/orderExpiry.js';
+import { createApp } from './app.js';
 
 const PORT = Number(process.env.PORT || 3001);
 

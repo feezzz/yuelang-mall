@@ -1,5 +1,5 @@
-import { getDb, getSystemSetting, nowFormatted } from '../db/database.ts';
-import { recordAudit } from '../services/audit.ts';
+import { getDb, getSystemSetting, nowFormatted } from '../db/database.js';
+import { recordAudit } from '../services/audit.js';
 
 export interface SweepResult {
   closedCount: number;

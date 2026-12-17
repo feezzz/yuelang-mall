@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
-import { createDbClient, type DbClient, type QueryExecutor } from './adapter.ts';
-import { ensureColumnAsync, ensureIndexes, getSchemaStatements } from './schema.ts';
+import { createDbClient, type DbClient, type QueryExecutor } from './adapter.js';
+import { ensureColumnAsync, ensureIndexes, getSchemaStatements } from './schema.js';
 import {
   SEED_BANNERS,
   SEED_BRANDS,
@@ -12,7 +12,7 @@ import {
   SEED_GROUP_BUY_LEADS,
   SEED_ORDERS,
   SEED_PRODUCTS,
-} from './seedData.ts';
+} from './seedData.js';
 
 const DEFAULT_DB_DIR = path.resolve(process.cwd(), 'server', 'data');
 export const DB_PATH = process.env.DB_PATH || path.join(DEFAULT_DB_DIR, 'yuelang.db');
@@ -50,21 +50,26 @@ export async function initDb(): Promise<DbClient> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    if (!IS_DB_MEDIA_MODE) {
-      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-    }
-    const db = await createDbClient(DB_PATH);
-    await db.ping();
+    try {
+      if (!IS_DB_MEDIA_MODE) {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      }
+      const db = await createDbClient(DB_PATH);
+      await db.ping();
 
-    for (const ddl of getSchemaStatements(db.dialect)) {
-      await db.exec(ddl);
-    }
-    await runSafeMigrations(db);
-    await ensureIndexes(db);
-    await seedIfEmpty(db);
+      for (const ddl of getSchemaStatements(db.dialect)) {
+        await db.exec(ddl);
+      }
+      await runSafeMigrations(db);
+      await ensureIndexes(db);
+      await seedIfEmpty(db);
 
-    dbInstance = db;
-    return db;
+      dbInstance = db;
+      return db;
+    } catch (err) {
+      initPromise = null;
+      throw err;
+    }
   })();
 
   return initPromise;

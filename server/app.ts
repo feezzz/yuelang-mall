@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
-import { IS_DB_MEDIA_MODE, UPLOADS_DIR, getDb, initDb } from './db/database.ts';
-import adminRouter from './routes/admin.ts';
-import storeRouter from './routes/store.ts';
+import { IS_DB_MEDIA_MODE, UPLOADS_DIR, getDb, initDb } from './db/database.js';
+import adminRouter from './routes/admin.js';
+import storeRouter from './routes/store.js';
 
 export function createApp(options: { serveStatic?: boolean } = {}) {
   const { serveStatic = true } = options;

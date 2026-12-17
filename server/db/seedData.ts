@@ -1,6 +1,6 @@
-import { BRANDS } from '../../src/data/brands.ts';
-import { HERO_SLIDES, INITIAL_COUPONS } from '../../src/data/content.ts';
-import { PRODUCTS } from '../../src/data/products.ts';
+import { BRANDS } from '../../src/data/brands.js';
+import { HERO_SLIDES, INITIAL_COUPONS } from '../../src/data/content.js';
+import { PRODUCTS } from '../../src/data/products.js';
 
 export const SEED_BRANDS = BRANDS;
 export const SEED_BANNERS = HERO_SLIDES;

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { AuthenticatedRequest, requireAdmin, signAdminToken } from '../auth.ts';
+import { type AuthenticatedRequest, requireAdmin, signAdminToken } from '../auth.js';
 import {
   IS_DB_MEDIA_MODE,
   UPLOADS_DIR,
@@ -16,9 +16,9 @@ import {
   nowFormatted,
   resetDatabase,
   upsertSystemSetting,
-} from '../db/database.ts';
-import { getOrderExpireMinutes, sweepExpiredUnpaidOrders } from '../jobs/orderExpiry.ts';
-import { recordAudit } from '../services/audit.ts';
+} from '../db/database.js';
+import { getOrderExpireMinutes, sweepExpiredUnpaidOrders } from '../jobs/orderExpiry.js';
+import { recordAudit } from '../services/audit.js';
 
 const router = Router();
 

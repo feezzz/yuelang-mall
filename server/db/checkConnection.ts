@@ -1,4 +1,4 @@
-import { initDb } from './database.ts';
+import { initDb } from './database.js';
 
 async function main() {
   console.log('🔍 正在检测数据库连接并自动执行建表/迁移检查...');

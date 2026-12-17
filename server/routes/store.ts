@@ -7,12 +7,12 @@ import {
   mapProductRow,
   nowFormatted,
   todayKey,
-} from '../db/database.ts';
+} from '../db/database.js';
 import {
   computeExpiryTimestamp,
   getOrderExpireMinutes,
   sweepExpiredUnpaidOrders,
-} from '../jobs/orderExpiry.ts';
+} from '../jobs/orderExpiry.js';
 
 const router = Router();
 const DEFAULT_MEMBER_ID = 'member-default';

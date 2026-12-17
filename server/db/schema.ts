@@ -1,4 +1,4 @@
-import type { DbClient, DbDialect } from './adapter.ts';
+import type { DbClient, DbDialect } from './adapter.js';
 
 /**
  * Generates portable CREATE TABLE statements tailored cleanly to SQLite, PostgreSQL, or MySQL 8 (utf8mb4).

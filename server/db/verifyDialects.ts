@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { convertQuestionMarksToPg } from './adapter.ts';
-import { getSchemaStatements } from './schema.ts';
+import { convertQuestionMarksToPg } from './adapter.js';
+import { getSchemaStatements } from './schema.js';
 
 // 1. Verify PostgreSQL placeholder translation preserves quoted `?`
 const pgSql = convertQuestionMarksToPg(

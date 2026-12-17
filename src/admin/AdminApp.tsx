@@ -162,7 +162,7 @@ export function AdminApp({ onGoStorefront }: AdminAppProps) {
             </span>
             <div>
               <h1 className="text-[18px] font-black text-slate-900">跃浪体育 · 商家管理后台</h1>
-              <p className="text-[11.5px] text-slate-400">SQLite 全栈数据驱动 · 商品/订单/会员运营中枢</p>
+              <p className="text-[11.5px] text-slate-400">全栈云数据库驱动 · 商品/订单/会员运营中枢</p>
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import { Product } from '../types/mall';
+import type { Product } from '../types/mall.js';
 
 export const PRODUCTS: Product[] = [
   {

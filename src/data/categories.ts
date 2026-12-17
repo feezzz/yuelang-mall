@@ -1,4 +1,4 @@
-import { AudienceGroup, IpCollection } from '../types/mall';
+import type { AudienceGroup, IpCollection } from '../types/mall.js';
 
 export const IP_COLLECTIONS: IpCollection[] = [
   {

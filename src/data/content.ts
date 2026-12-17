@@ -1,4 +1,4 @@
-import { Coupon, ShippingAddress, StoreLocation } from '../types/mall';
+import type { Coupon, ShippingAddress, StoreLocation } from '../types/mall.js';
 
 export interface HeroSlide {
   id: string;
