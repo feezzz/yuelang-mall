@@ -12,6 +12,7 @@ async function main() {
     'products',
     'members',
     'member_favorites',
+    'points_items',
     'coupons',
     'orders',
     'order_logistics',

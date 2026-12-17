@@ -4,6 +4,7 @@ import {
   DEFAULT_ADDRESSES,
   HERO_SLIDES as FALLBACK_BANNERS,
   HeroSlide,
+  POINTS_MALL_ITEMS as FALLBACK_POINTS_ITEMS,
 } from '../data/content';
 import { PRODUCTS as FALLBACK_PRODUCTS } from '../data/products';
 import { getCustomerToken, setCustomerToken, storeApi } from '../services/api';
@@ -18,6 +19,8 @@ import {
   MemberState,
   Order,
   OrderStatus,
+  PointsLog,
+  PointsMallItem,
   Product,
   ShippingAddress,
   SubView,
@@ -65,6 +68,8 @@ interface MallContextValue {
   brands: BrandItem[];
   banners: HeroSlide[];
   products: Product[];
+  pointsItems: PointsMallItem[];
+  pointsLogs: PointsLog[];
   getProduct: (id: string) => Product | undefined;
   refreshStore: () => Promise<void>;
 
@@ -118,12 +123,10 @@ interface MallContextValue {
   // Protected Member, Favorites & After-Sales actions (Backed by DB API)
   activateMember: (phone: string, nickname?: string) => Promise<void>;
   performCheckIn: () => Promise<boolean>;
-  redeemPointsItem: (item: {
-    title: string;
-    points: number;
-    couponAmount?: number;
-    couponMinSpend?: number;
-  }) => Promise<boolean>;
+  redeemPointsItem: (
+    itemId: string,
+    address?: ShippingAddress,
+  ) => Promise<{ ok: boolean; kind?: 'gift' | 'coupon'; orderId?: string; couponId?: string }>;
   applyDistributor: (name: string, phone: string, team: string) => Promise<void>;
   submitGroupBuyLead: (orgName: string, contact: string, quantityRange: string) => Promise<boolean>;
   updateNickname: (nickname: string) => Promise<void>;
@@ -164,6 +167,23 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
   const [brands, setBrands] = useState<BrandItem[]>(FALLBACK_BRANDS);
   const [banners, setBanners] = useState<HeroSlide[]>(FALLBACK_BANNERS);
   const [products, setProducts] = useState<Product[]>(FALLBACK_PRODUCTS);
+  const [pointsItems, setPointsItems] = useState<PointsMallItem[]>(() =>
+    FALLBACK_POINTS_ITEMS.map((i, idx) => ({
+      id: i.id,
+      title: i.title,
+      itemType: i.couponAmount ? 'coupon' : 'gift',
+      points: i.points,
+      stock: i.stock,
+      redeemedCount: 0,
+      image: i.image,
+      tag: i.tag,
+      couponAmount: i.couponAmount ?? 0,
+      couponMinSpend: i.couponMinSpend ?? 0,
+      sortOrder: idx + 1,
+      isActive: true,
+    })),
+  );
+  const [pointsLogs, setPointsLogs] = useState<PointsLog[]>([]);
   const [member, setMember] = useState<MemberState>(GUEST_MEMBER);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => Boolean(getCustomerToken()));
   const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -202,18 +222,23 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
       setBrands(data.brands.length > 0 ? data.brands : FALLBACK_BRANDS);
       setBanners(data.banners.length > 0 ? data.banners : FALLBACK_BANNERS);
       setProducts(data.products);
+      if (Array.isArray(data.pointsItems)) {
+        setPointsItems(data.pointsItems);
+      }
       if (data.member) {
         setMember(data.member);
         setIsLoggedIn(true);
         setCoupons(data.coupons);
         setOrders(data.orders);
         setFavorites(data.favorites ?? []);
+        setPointsLogs(data.pointsLogs ?? []);
       } else {
         setMember(GUEST_MEMBER);
         setIsLoggedIn(false);
         setCoupons([]);
         setOrders([]);
         setFavorites([]);
+        setPointsLogs([]);
         if (getCustomerToken()) setCustomerToken(null);
       }
       if (data.dbDialect) setDbDialect(data.dbDialect);
@@ -326,6 +351,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     setSelectedCouponId(null);
     setOrders([]);
     setFavorites([]);
+    setPointsLogs([]);
     setViewStack([]);
     setActiveModalState({ type: 'none' });
     showToast('已退出登录');
@@ -471,24 +497,35 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
   }, [refreshStore, requireLogin, showToast]);
 
   const redeemPointsItem = useCallback(
-    async (item: {
-      title: string;
-      points: number;
-      couponAmount?: number;
-      couponMinSpend?: number;
-    }) => {
-      if (!requireLogin('积分兑换')) return false;
+    async (itemId: string, address?: ShippingAddress) => {
+      if (!requireLogin('积分兑换')) return { ok: false };
+      const chosenAddr =
+        address ??
+        DEFAULT_ADDRESSES.find((a) => a.id === localState.selectedAddressId) ??
+        DEFAULT_ADDRESSES[0];
       try {
-        await storeApi.redeemPoints(item);
+        const res = await storeApi.redeemPoints({
+          itemId,
+          address: {
+            name: chosenAddr.name,
+            phone: chosenAddr.phone,
+            region: chosenAddr.region,
+            detail: chosenAddr.detail,
+          },
+        });
         await refreshStore();
-        showToast(`兑换成功：${item.title}`);
-        return true;
+        if (res.kind === 'gift') {
+          showToast(`兑换成功！已生成待发货礼品单 ${res.orderId ?? ''}`);
+        } else {
+          showToast('兑换成功！优惠券已存入您的卡包');
+        }
+        return { ok: true, kind: res.kind, orderId: res.orderId, couponId: res.couponId };
       } catch (err) {
         showToast(err instanceof Error ? err.message : '兑换失败');
-        return false;
+        return { ok: false };
       }
     },
-    [refreshStore, requireLogin, showToast],
+    [localState.selectedAddressId, refreshStore, requireLogin, showToast],
   );
 
   const applyDistributor = useCallback(
@@ -749,6 +786,8 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
     brands,
     banners,
     products,
+    pointsItems,
+    pointsLogs,
     getProduct,
     refreshStore,
     isLoggedIn,

@@ -77,6 +77,29 @@ export interface Coupon {
   used: boolean;
 }
 
+export interface PointsMallItem {
+  id: string;
+  title: string;
+  itemType: 'gift' | 'coupon';
+  points: number;
+  stock: number;
+  redeemedCount: number;
+  image: string;
+  tag: string;
+  couponAmount: number;
+  couponMinSpend: number;
+  sortOrder?: number;
+  isActive?: boolean;
+  createdAt?: string;
+}
+
+export interface PointsLog {
+  id: number;
+  delta: number;
+  reason: string;
+  createdAt: string;
+}
+
 export interface ShippingAddress {
   id: string;
   name: string;

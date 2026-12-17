@@ -248,6 +248,22 @@ export function getSchemaStatements(dialect: DbDialect): string[] {
       FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
       FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
     )${tableSuffix}`,
+
+    `CREATE TABLE IF NOT EXISTS points_items (
+      id ${idType} PRIMARY KEY,
+      title ${shortStr} NOT NULL,
+      item_type ${shortStr} NOT NULL DEFAULT 'gift',
+      points INTEGER NOT NULL,
+      stock INTEGER NOT NULL DEFAULT 50,
+      redeemed_count INTEGER NOT NULL DEFAULT 0,
+      image TEXT NOT NULL,
+      tag ${shortStr} NOT NULL DEFAULT '热兑',
+      coupon_amount ${numFloat} NOT NULL DEFAULT 0,
+      coupon_min_spend ${numFloat} NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at ${shortStr} NOT NULL
+    )${tableSuffix}`,
   ];
 }
 

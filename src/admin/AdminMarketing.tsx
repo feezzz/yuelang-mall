@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Coins, Plus, Send, Ticket, Users, X } from 'lucide-react';
+import { Coins, Gift, Pencil, Plus, Send, Ticket, Trash2, Users, X } from 'lucide-react';
 import { AdminCoupon, AdminMember, adminApi } from '../services/api';
+import { PointsMallItem } from '../types/mall';
 
 interface AdminMarketingProps {
   onNotify: (msg: string) => void;
 }
 
 export function AdminMarketing({ onNotify }: AdminMarketingProps) {
-  const [subTab, setSubTab] = useState<'coupons' | 'members'>('coupons');
+  const [subTab, setSubTab] = useState<'coupons' | 'points_mall' | 'members'>('coupons');
   const [coupons, setCoupons] = useState<AdminCoupon[]>([]);
+  const [pointsItems, setPointsItems] = useState<PointsMallItem[]>([]);
   const [members, setMembers] = useState<AdminMember[]>([]);
 
   // New coupon modal
@@ -20,6 +22,18 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
   const [expiresAt, setExpiresAt] = useState('2027-06-30');
   const [issueToAll, setIssueToAll] = useState(true);
 
+  // Points item create/edit modal
+  const [editingPointItem, setEditingPointItem] = useState<PointsMallItem | null>(null);
+  const [showPointModal, setShowPointModal] = useState(false);
+  const [pmTitle, setPmTitle] = useState('');
+  const [pmType, setPmType] = useState<'gift' | 'coupon'>('gift');
+  const [pmPoints, setPmPoints] = useState('150');
+  const [pmStock, setPmStock] = useState('50');
+  const [pmTag, setPmTag] = useState('热兑');
+  const [pmImage, setPmImage] = useState('/images/prod-goggles.jpg');
+  const [pmCouponAmount, setPmCouponAmount] = useState('30');
+  const [pmCouponMinSpend, setPmCouponMinSpend] = useState('199');
+
   // Adjust points modal
   const [pointsMember, setPointsMember] = useState<AdminMember | null>(null);
   const [pointsDelta, setPointsDelta] = useState('100');
@@ -27,11 +41,100 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
 
   const load = async () => {
     try {
-      const [cRes, mRes] = await Promise.all([adminApi.getCoupons(), adminApi.getMembers()]);
+      const [cRes, pRes, mRes] = await Promise.all([
+        adminApi.getCoupons(),
+        adminApi.getPointsItems(),
+        adminApi.getMembers(),
+      ]);
       setCoupons(cRes.coupons);
+      setPointsItems(pRes.items);
       setMembers(mRes.members);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '加载营销数据失败');
+    }
+  };
+
+  const openCreatePointItem = () => {
+    setEditingPointItem(null);
+    setPmTitle('');
+    setPmType('gift');
+    setPmPoints('150');
+    setPmStock('50');
+    setPmTag('热兑');
+    setPmImage('/images/prod-goggles.jpg');
+    setPmCouponAmount('30');
+    setPmCouponMinSpend('199');
+    setShowPointModal(true);
+  };
+
+  const openEditPointItem = (item: PointsMallItem) => {
+    setEditingPointItem(item);
+    setPmTitle(item.title);
+    setPmType(item.itemType);
+    setPmPoints(String(item.points));
+    setPmStock(String(item.stock));
+    setPmTag(item.tag);
+    setPmImage(item.image);
+    setPmCouponAmount(String(item.couponAmount || 30));
+    setPmCouponMinSpend(String(item.couponMinSpend || 199));
+    setShowPointModal(true);
+  };
+
+  const handleSavePointItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const payload = {
+        title: pmTitle,
+        itemType: pmType,
+        points: Number(pmPoints),
+        stock: Number(pmStock),
+        tag: pmTag,
+        image: pmImage,
+        couponAmount: pmType === 'coupon' ? Number(pmCouponAmount) : 0,
+        couponMinSpend: pmType === 'coupon' ? Number(pmCouponMinSpend) : 0,
+      };
+      if (editingPointItem) {
+        await adminApi.updatePointsItem(editingPointItem.id, payload);
+        onNotify(`已更新积分商品「${pmTitle}」`);
+      } else {
+        await adminApi.createPointsItem(payload);
+        onNotify(`已上架积分商品「${pmTitle}」，前台积分商城立即可兑`);
+      }
+      setShowPointModal(false);
+      await load();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '保存积分商品失败');
+    }
+  };
+
+  const handleQuickRestock = async (item: PointsMallItem, delta: number) => {
+    try {
+      await adminApi.updatePointsItem(item.id, { stock: Math.max(0, item.stock + delta) });
+      onNotify(`「${item.title}」库存已更新为 ${Math.max(0, item.stock + delta)} 件`);
+      await load();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '补货失败');
+    }
+  };
+
+  const handleTogglePointActive = async (item: PointsMallItem) => {
+    try {
+      await adminApi.updatePointsItem(item.id, { isActive: !item.isActive });
+      onNotify(`已${item.isActive ? '下架' : '重新上架'}「${item.title}」`);
+      await load();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '操作失败');
+    }
+  };
+
+  const handleDeletePointItem = async (item: PointsMallItem) => {
+    if (!window.confirm(`确认删除积分商品「${item.title}」吗？`)) return;
+    try {
+      await adminApi.deletePointsItem(item.id);
+      onNotify(`已删除「${item.title}」`);
+      await load();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '删除失败');
     }
   };
 
@@ -85,9 +188,9 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-bold text-slate-900">卡券营销与会员管理</h1>
+          <h1 className="text-[20px] font-bold text-slate-900">卡券营销、积分商城与会员管理</h1>
           <p className="mt-0.5 text-[12.5px] text-slate-500">
-            一键向全员派发优惠券、查看会员消费统计并手动调整会员积分
+            管理全员优惠券、配置积分商城可兑礼品与库存（实物兑换自动生成待发货单），以及手动调整会员积分
           </p>
         </div>
         {subTab === 'coupons' && (
@@ -99,10 +202,19 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
             <Plus size={15} /> 新建优惠券
           </button>
         )}
+        {subTab === 'points_mall' && (
+          <button
+            type="button"
+            onClick={openCreatePointItem}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#140B8C] px-4 py-2 text-[13px] font-semibold text-white"
+          >
+            <Plus size={15} /> 上架积分好礼
+          </button>
+        )}
       </div>
 
       {/* Sub-tabs */}
-      <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+      <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1">
         <button
           type="button"
           onClick={() => setSubTab('coupons')}
@@ -111,6 +223,15 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
           }`}
         >
           <Ticket size={14} /> 优惠券管理 ({coupons.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('points_mall')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-[12.5px] font-semibold ${
+            subTab === 'points_mall' ? 'bg-[#140B8C] text-white' : 'text-slate-600'
+          }`}
+        >
+          <Gift size={14} /> 积分商城管理 ({pointsItems.length})
         </button>
         <button
           type="button"
@@ -152,6 +273,81 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
                 >
                   <Send size={12} /> 一键群发给所有会员
                 </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : subTab === 'points_mall' ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {pointsItems.map((item) => (
+            <div
+              key={item.id}
+              className={`flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-2xs ${
+                !item.isActive ? 'opacity-60' : ''
+              }`}
+            >
+              <div className="flex gap-3.5 p-4">
+                <img
+                  src={item.image}
+                  alt={item.title}
+                  className="h-20 w-20 shrink-0 rounded-xl bg-slate-100 object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-[#140B8C] px-1.5 py-0.5 text-[10px] font-bold text-[#A9F92E]">
+                      {item.tag}
+                    </span>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                      {item.itemType === 'coupon'
+                        ? `满${item.couponMinSpend}减¥${item.couponAmount}`
+                        : '实物礼品'}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 line-clamp-2 text-[13.5px] font-bold text-slate-900">
+                    {item.title}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-3 text-[12px] tabular-nums">
+                    <span className="font-black text-[#E12B38]">{item.points} 积分</span>
+                    <span className="text-slate-500">库存 {item.stock}</span>
+                    <span className="text-slate-400">已兑 {item.redeemedCount}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-3.5 py-2.5 text-[11.5px]">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickRestock(item, 20)}
+                    className="rounded-lg bg-indigo-50 px-2 py-1 font-semibold text-[#140B8C] hover:bg-indigo-100"
+                  >
+                    +20 库存
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePointActive(item)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-medium text-slate-600 hover:bg-slate-100"
+                  >
+                    {item.isActive ? '下架' : '上架'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => openEditPointItem(item)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/70 hover:text-[#140B8C]"
+                    title="编辑"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeletePointItem(item)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    title="删除"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -326,6 +522,141 @@ export function AdminMarketing({ onNotify }: AdminMarketingProps) {
                   className="rounded-lg bg-[#140B8C] px-5 py-2 font-semibold text-white"
                 >
                   确认创建
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Points Mall Item Modal */}
+      {showPointModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => setShowPointModal(false)}
+        >
+          <div
+            className="w-full max-w-[460px] rounded-2xl bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-[16px] font-bold text-slate-900">
+                {editingPointItem ? '编辑积分商城好礼' : '上架积分商城好礼'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowPointModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSavePointItem} className="mt-4 space-y-3.5 text-[13px]">
+              <div>
+                <label className="block text-[12px] font-semibold text-slate-700">兑换商品名称</label>
+                <input
+                  required
+                  type="text"
+                  value={pmTitle}
+                  onChange={(e) => setPmTitle(e.target.value)}
+                  placeholder="例如：跃浪定制硅胶泳帽 / 全场满199减30券"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-700">兑换类型</label>
+                  <select
+                    value={pmType}
+                    onChange={(e) => setPmType(e.target.value as 'gift' | 'coupon')}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    <option value="gift">实物礼品（自动生成待发货单）</option>
+                    <option value="coupon">电子优惠券（直发卡包）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-700">角标标签</label>
+                  <input
+                    type="text"
+                    value={pmTag}
+                    onChange={(e) => setPmTag(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-700">所需积分</label>
+                  <input
+                    required
+                    type="number"
+                    min="1"
+                    value={pmPoints}
+                    onChange={(e) => setPmPoints(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-700">可兑库存</label>
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    value={pmStock}
+                    onChange={(e) => setPmStock(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+              </div>
+              {pmType === 'coupon' && (
+                <div className="grid grid-cols-2 gap-3 rounded-xl bg-rose-50/70 p-3">
+                  <div>
+                    <label className="block text-[12px] font-semibold text-slate-700">券面额 (¥)</label>
+                    <input
+                      required
+                      type="number"
+                      min="1"
+                      value={pmCouponAmount}
+                      onChange={(e) => setPmCouponAmount(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-semibold text-slate-700">满减门槛 (¥)</label>
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      value={pmCouponMinSpend}
+                      onChange={(e) => setPmCouponMinSpend(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5"
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label className="block text-[12px] font-semibold text-slate-700">展示图路径</label>
+                <input
+                  type="text"
+                  value={pmImage}
+                  onChange={(e) => setPmImage(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPointModal(false)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-slate-600"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#140B8C] px-5 py-2 font-semibold text-white"
+                >
+                  {editingPointItem ? '保存修改' : '确认上架'}
                 </button>
               </div>
             </form>

@@ -11,6 +11,7 @@ import {
   mapBannerRow,
   mapMemberRow,
   mapOrdersWithItems,
+  mapPointsItemRow,
   mapProductRow,
   nowFormatted,
   todayKey,
@@ -134,7 +135,7 @@ router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => 
   const db = getDb();
   const memberId = req.customer?.memberId ?? null;
 
-  const [brandRows, bannerRows, productRows, memberRow] = await Promise.all([
+  const [brandRows, bannerRows, productRows, pointsItemRows, memberRow] = await Promise.all([
     db.all<Record<string, unknown>>(
       'SELECT * FROM brands WHERE is_active = 1 ORDER BY sort_order ASC',
     ),
@@ -143,6 +144,9 @@ router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => 
     ),
     db.all<Record<string, unknown>>(
       'SELECT * FROM products WHERE is_active = 1 ORDER BY sales DESC, created_at DESC',
+    ),
+    db.all<Record<string, unknown>>(
+      'SELECT * FROM points_items WHERE is_active = 1 ORDER BY sort_order ASC, created_at DESC',
     ),
     memberId
       ? db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [memberId])
@@ -161,10 +165,11 @@ router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => 
   }[] = [];
   let orders: Awaited<ReturnType<typeof mapOrdersWithItems>> = [];
   let favorites: string[] = [];
+  let pointsLogs: { id: number; delta: number; reason: string; createdAt: string }[] = [];
 
   if (memberRow) {
     member = mapMemberRow(memberRow);
-    const [couponRows, orderRows, favRows] = await Promise.all([
+    const [couponRows, orderRows, favRows, logRows] = await Promise.all([
       db.all<Record<string, unknown>>(
         'SELECT * FROM member_coupons WHERE member_id = ? ORDER BY used ASC, created_at DESC',
         [member.id],
@@ -177,9 +182,19 @@ router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => 
         'SELECT product_id FROM member_favorites WHERE member_id = ? ORDER BY created_at DESC',
         [member.id],
       ),
+      db.all<Record<string, unknown>>(
+        'SELECT id, delta, reason, created_at FROM points_logs WHERE member_id = ? ORDER BY id DESC LIMIT 50',
+        [member.id],
+      ),
     ]);
     orders = await mapOrdersWithItems(db, orderRows);
     favorites = favRows.map((f) => String(f.product_id));
+    pointsLogs = logRows.map((l) => ({
+      id: Number(l.id),
+      delta: Number(l.delta),
+      reason: String(l.reason),
+      createdAt: String(l.created_at),
+    }));
     coupons = couponRows.map((c) => ({
       id: String(c.id),
       title: String(c.title),
@@ -203,10 +218,12 @@ router.get('/bootstrap', optionalCustomer, async (req: CustomerRequest, res) => 
     })),
     banners: bannerRows.map(mapBannerRow),
     products: productRows.map(mapProductRow),
+    pointsItems: pointsItemRows.map(mapPointsItemRow),
     member,
     coupons,
     orders,
     favorites,
+    pointsLogs,
     dbDialect: db.dialect,
   });
 });
@@ -380,42 +397,127 @@ router.patch('/member/profile', async (req: CustomerRequest, res) => {
   res.json({ member: mapMemberRow(updated!) });
 });
 
-// POST /api/store/points/redeem
+// POST /api/store/points/redeem — Server-verified points mall redemption (gifts create real to_ship orders!)
 router.post('/points/redeem', async (req: CustomerRequest, res) => {
   const db = getDb();
   const memberId = req.customer!.memberId;
-  const { title, points, couponAmount, couponMinSpend } = req.body as {
-    title: string;
-    points: number;
-    couponAmount?: number;
-    couponMinSpend?: number;
+  const { itemId, address } = req.body as {
+    itemId?: string;
+    address?: { name: string; phone: string; region: string; detail: string };
   };
-  const cost = Math.max(1, Math.floor(Number(points) || 0));
 
-  const member = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
-    memberId,
+  if (!itemId?.trim()) {
+    res.status(400).json({ error: '请选择有效的积分兑换商品' });
+    return;
+  }
+
+  const [memberRow, itemRow] = await Promise.all([
+    db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [memberId]),
+    db.get<Record<string, unknown>>(
+      'SELECT * FROM points_items WHERE id = ? AND is_active = 1',
+      [itemId.trim()],
+    ),
   ]);
-  if (!member) {
+
+  if (!memberRow) {
     res.status(404).json({ error: '会员不存在' });
     return;
   }
-  if (Number(member.points) < cost) {
-    res.status(400).json({ error: `积分不足，还差 ${cost - Number(member.points)} 积分` });
+  if (!itemRow) {
+    res.status(404).json({ error: '该积分商品已下架或不存在' });
+    return;
+  }
+
+  const item = mapPointsItemRow(itemRow);
+  if (item.stock <= 0) {
+    res.status(400).json({ error: `「${item.title}」库存已兑完，请选择其他好礼` });
+    return;
+  }
+  if (Number(memberRow.points) < item.points) {
+    res.status(400).json({ error: `积分不足，还差 ${item.points - Number(memberRow.points)} 积分` });
     return;
   }
 
   const ts = nowFormatted();
+  let createdOrderId: string | undefined;
+  let createdCouponId: string | undefined;
+
   await db.transaction(async (tx) => {
-    await tx.run('UPDATE members SET points = points - ? WHERE id = ?', [cost, memberId]);
-    await tx.run(
-      'INSERT INTO points_logs (member_id, delta, reason, created_at) VALUES (?, ?, ?, ?)',
-      [memberId, -cost, `积分商城兑换：${title}`, ts],
+    // Re-check stock and points atomically inside transaction
+    const freshItem = await tx.get<{ stock: number }>(
+      'SELECT stock FROM points_items WHERE id = ? AND is_active = 1',
+      [item.id],
     );
-    if (couponAmount && couponAmount > 0) {
+    const freshMember = await tx.get<{ points: number }>(
+      'SELECT points FROM members WHERE id = ?',
+      [memberId],
+    );
+    if (!freshItem || Number(freshItem.stock) <= 0) {
+      throw new Error(`「${item.title}」库存已兑完`);
+    }
+    if (!freshMember || Number(freshMember.points) < item.points) {
+      throw new Error('当前可用积分不足');
+    }
+
+    await tx.run('UPDATE members SET points = points - ? WHERE id = ?', [item.points, memberId]);
+    await tx.run(
+      'UPDATE points_items SET stock = stock - 1, redeemed_count = redeemed_count + 1 WHERE id = ?',
+      [item.id],
+    );
+
+    if (item.itemType === 'coupon' && item.couponAmount > 0) {
+      createdCouponId = `mc-rdm-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
       await tx.run(
         `INSERT INTO member_coupons (id, member_id, coupon_id, title, subtitle, amount, min_spend, expires_at, used, created_at)
-         VALUES (?, ?, 'cpn-redeem', ?, '积分商城兑换专享', ?, ?, '2027-06-30', 0, ?)`,
-        [`mc-rdm-${Date.now()}`, memberId, title, couponAmount, couponMinSpend ?? 0, ts],
+         VALUES (?, ?, ?, ?, '积分商城兑换专享', ?, ?, '2027-06-30', 0, ?)`,
+        [createdCouponId, memberId, item.id, item.title, item.couponAmount, item.couponMinSpend, ts],
+      );
+      await tx.run(
+        'INSERT INTO points_logs (member_id, delta, reason, created_at) VALUES (?, ?, ?, ?)',
+        [memberId, -item.points, `积分兑换卡券：${item.title}`, ts],
+      );
+    } else {
+      // Physical gift -> create real ¥0.00 to_ship order visible in Storefront Orders & Admin Shipping!
+      const now = new Date();
+      createdOrderId = `YLPT${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+        now.getDate(),
+      ).padStart(2, '0')}${String(Math.floor(1000 + Math.random() * 9000))}`;
+
+      await tx.run(
+        `INSERT INTO orders (
+          id, member_id, status, subtotal, discount, coupon_discount, total,
+          address_name, address_phone, address_region, address_detail,
+          carrier, tracking_no, remark, refund_reason, expires_at, created_at, updated_at
+        ) VALUES (?, ?, 'to_ship', 0, 0, 0, 0, ?, ?, ?, ?, '', '', ?, '', '', ?, ?)`,
+        [
+          createdOrderId,
+          memberId,
+          address?.name?.trim() || String(memberRow.nickname),
+          address?.phone?.trim() || String(memberRow.phone || '13800136029'),
+          address?.region?.trim() || '四川省 成都市 武侯区',
+          address?.detail?.trim() || '奥体中心北门锦悦路88号',
+          `[积分商城兑换 · 消耗 ${item.points} 积分]`,
+          ts,
+          ts,
+        ],
+      );
+      await tx.run(
+        `INSERT INTO order_items (order_id, product_id, title, image, color, size, unit_price, quantity)
+         VALUES (?, ?, ?, ?, '积分兑换礼品', '默认规格', 0, 1)`,
+        [createdOrderId, item.id, `[积分礼品] ${item.title}`, item.image],
+      );
+      await tx.run(
+        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
+         VALUES (?, 'paid', '积分兑换成功 · 仓库待发礼品', '成都直营中心仓', ?, ?)`,
+        [
+          createdOrderId,
+          `已消耗 ${item.points} 积分兑换「${item.title}」，商家后台将尽快打包发货`,
+          ts,
+        ],
+      );
+      await tx.run(
+        'INSERT INTO points_logs (member_id, delta, reason, created_at) VALUES (?, ?, ?, ?)',
+        [memberId, -item.points, `积分兑换礼品：${item.title}（订单 ${createdOrderId}）`, ts],
       );
     }
   });
@@ -423,7 +525,13 @@ router.post('/points/redeem', async (req: CustomerRequest, res) => {
   const updated = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
     memberId,
   ]);
-  res.json({ ok: true, member: mapMemberRow(updated!) });
+  res.json({
+    ok: true,
+    kind: item.itemType,
+    orderId: createdOrderId,
+    couponId: createdCouponId,
+    member: mapMemberRow(updated!),
+  });
 });
 
 // POST /api/store/orders — Authenticated transactional checkout + initial logistics nodes

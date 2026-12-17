@@ -5,6 +5,8 @@ import type {
   Coupon,
   MemberState,
   Order,
+  PointsLog,
+  PointsMallItem,
   Product,
 } from '../types/mall';
 import type { HeroSlide } from '../data/content';
@@ -13,10 +15,12 @@ export interface StoreBootstrapResponse {
   brands: BrandItem[];
   banners: (HeroSlide & { isActive?: boolean; sortOrder?: number })[];
   products: (Product & { isActive?: boolean })[];
+  pointsItems: PointsMallItem[];
   member: (MemberState & { id: string }) | null;
   coupons: Coupon[];
   orders: Order[];
   favorites: string[];
+  pointsLogs: PointsLog[];
   dbDialect?: 'sqlite' | 'postgres' | 'mysql';
 }
 
@@ -136,17 +140,21 @@ export const storeApi = {
       },
       'customer',
     ),
-  redeemPoints: (item: {
-    title: string;
-    points: number;
-    couponAmount?: number;
-    couponMinSpend?: number;
+  redeemPoints: (payload: {
+    itemId: string;
+    address?: { name: string; phone: string; region: string; detail: string };
   }) =>
-    apiRequest<{ ok: boolean; member: MemberState }>(
+    apiRequest<{
+      ok: boolean;
+      kind: 'gift' | 'coupon';
+      orderId?: string;
+      couponId?: string;
+      member: MemberState;
+    }>(
       '/api/store/points/redeem',
       {
         method: 'POST',
-        body: JSON.stringify(item),
+        body: JSON.stringify(payload),
       },
       'customer',
     ),
@@ -518,6 +526,26 @@ export const adminApi = {
     apiRequest<{ ok: boolean; issuedCount: number }>(
       `/api/admin/coupons/${id}/issue-all`,
       { method: 'POST' },
+      'admin',
+    ),
+  getPointsItems: () =>
+    apiRequest<{ items: PointsMallItem[] }>('/api/admin/points-items', {}, 'admin'),
+  createPointsItem: (payload: Record<string, unknown>) =>
+    apiRequest<{ ok: boolean; id: string }>(
+      '/api/admin/points-items',
+      { method: 'POST', body: JSON.stringify(payload) },
+      'admin',
+    ),
+  updatePointsItem: (id: string, payload: Record<string, unknown>) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/admin/points-items/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      'admin',
+    ),
+  deletePointsItem: (id: string) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/admin/points-items/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
       'admin',
     ),
   getMembers: () => apiRequest<{ members: AdminMember[] }>('/api/admin/members', {}, 'admin'),

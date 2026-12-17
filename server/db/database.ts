@@ -45,7 +45,7 @@ export function getDb(): DbClient {
   return dbInstance;
 }
 
-const SCHEMA_VERSION = 'v4';
+const SCHEMA_VERSION = 'v5';
 
 export async function initDb(): Promise<DbClient> {
   if (dbInstance) return dbInstance;
@@ -131,8 +131,9 @@ async function runSafeMigrations(db: DbClient) {
     );
   }
 
-  // Backfill realistic logistics timeline & after-sale tickets if tables are empty
+  // Backfill realistic logistics timeline, after-sale tickets & points mall items if empty
   await seedLogisticsAndAfterSales(db);
+  await seedPointsItems(db);
 
   // Ensure default system settings exist across all dialects
   const existingExpire = await getSystemSetting(db, 'order_expire_minutes');
@@ -142,6 +143,83 @@ async function runSafeMigrations(db: DbClient) {
   const existingName = await getSystemSetting(db, 'store_name');
   if (!existingName) {
     await upsertSystemSetting(db, 'store_name', '跃浪体育');
+  }
+}
+
+async function seedPointsItems(db: DbClient) {
+  const count = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM points_items');
+  if (Number(count?.c || 0) > 0) return;
+  const ts = nowFormatted();
+  const initialItems = [
+    {
+      id: 'pm-1',
+      title: '防雾泳镜专用喷剂 15ml',
+      itemType: 'gift',
+      points: 180,
+      stock: 46,
+      image: '/images/prod-goggles.jpg',
+      tag: '热兑',
+      couponAmount: 0,
+      couponMinSpend: 0,
+      sortOrder: 1,
+    },
+    {
+      id: 'pm-2',
+      title: '跃浪硅胶防水耳塞鼻夹套装',
+      itemType: 'gift',
+      points: 120,
+      stock: 82,
+      image: '/images/prod-swim-cap.jpg',
+      tag: '实用',
+      couponAmount: 0,
+      couponMinSpend: 0,
+      sortOrder: 2,
+    },
+    {
+      id: 'pm-3',
+      title: '全场满299减40元大额券',
+      itemType: 'coupon',
+      points: 250,
+      stock: 99,
+      image: '/images/hero-racing.jpg',
+      tag: '超值',
+      couponAmount: 40,
+      couponMinSpend: 299,
+      sortOrder: 3,
+    },
+    {
+      id: 'pm-4',
+      title: '专业干湿分离网眼训练背袋',
+      itemType: 'gift',
+      points: 420,
+      stock: 19,
+      image: '/images/prod-fins.jpg',
+      tag: '限量',
+      couponAmount: 0,
+      couponMinSpend: 0,
+      sortOrder: 4,
+    },
+  ];
+  for (const it of initialItems) {
+    await db.run(
+      `INSERT INTO points_items (
+        id, title, item_type, points, stock, redeemed_count, image, tag,
+        coupon_amount, coupon_min_spend, sort_order, is_active, created_at
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1, ?)`,
+      [
+        it.id,
+        it.title,
+        it.itemType,
+        it.points,
+        it.stock,
+        it.image,
+        it.tag,
+        it.couponAmount,
+        it.couponMinSpend,
+        it.sortOrder,
+        ts,
+      ],
+    );
   }
 }
 
@@ -486,6 +564,7 @@ export async function resetDatabase() {
     'member_coupons',
     'coupons',
     'points_logs',
+    'points_items',
     'group_buy_leads',
     'distributor_applications',
     'products',
@@ -498,6 +577,25 @@ export async function resetDatabase() {
   }
   await seedIfEmpty(db);
   await seedLogisticsAndAfterSales(db);
+  await seedPointsItems(db);
+}
+
+export function mapPointsItemRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    itemType: String(row.item_type) === 'coupon' ? ('coupon' as const) : ('gift' as const),
+    points: Number(row.points),
+    stock: Number(row.stock),
+    redeemedCount: Number(row.redeemed_count || 0),
+    image: String(row.image),
+    tag: String(row.tag || '热兑'),
+    couponAmount: Number(row.coupon_amount || 0),
+    couponMinSpend: Number(row.coupon_min_spend || 0),
+    sortOrder: Number(row.sort_order || 0),
+    isActive: Boolean(Number(row.is_active)),
+    createdAt: String(row.created_at || ''),
+  };
 }
 
 // Row mappers

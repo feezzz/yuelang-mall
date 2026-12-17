@@ -12,10 +12,10 @@ assert.equal(
   'PostgreSQL placeholder conversion failed on quoted question marks',
 );
 
-// 2. Verify all 3 dialect schemas generate all 18 tables with valid engine-specific syntax
+// 2. Verify all 3 dialect schemas generate all 19 tables with valid engine-specific syntax
 for (const dialect of ['sqlite', 'postgres', 'mysql'] as const) {
   const stmts = getSchemaStatements(dialect);
-  assert.equal(stmts.length, 18, `${dialect} should generate 18 tables`);
+  assert.equal(stmts.length, 19, `${dialect} should generate 19 tables`);
 
   if (dialect === 'mysql') {
     for (const s of stmts) {

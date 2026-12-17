@@ -12,6 +12,7 @@ import {
   mapBannerRow,
   mapMemberRow,
   mapOrdersWithItems,
+  mapPointsItemRow,
   mapProductRow,
   nowFormatted,
   resetDatabase,
@@ -111,7 +112,7 @@ router.get('/dashboard', async (_req, res) => {
     orderExpireMinutes,
   ] = await Promise.all([
     db.get<{ gmv: number; count: number }>(
-      "SELECT COALESCE(SUM(total), 0) as gmv, COUNT(*) as count FROM orders WHERE status IN ('to_ship', 'to_receive', 'completed')",
+      "SELECT COALESCE(SUM(total), 0) as gmv, COUNT(*) as count FROM orders WHERE status IN ('to_ship', 'to_receive', 'completed') AND total > 0",
     ),
     db.all<{ status: string; count: number }>(
       'SELECT status, COUNT(*) as count FROM orders GROUP BY status',
@@ -1268,6 +1269,141 @@ router.post('/coupons/:id/issue-all', async (req: AuthenticatedRequest, res) => 
     `向全部 ${members.length} 位会员发放「${String(c.title)}」`,
   );
   res.json({ ok: true, issuedCount: members.length });
+});
+
+// ==================== POINTS MALL ITEMS CRUD ====================
+router.get('/points-items', async (_req, res) => {
+  const db = getDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM points_items ORDER BY sort_order ASC, created_at DESC',
+  );
+  res.json({ items: rows.map(mapPointsItemRow) });
+});
+
+router.post('/points-items', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const {
+    title,
+    itemType = 'gift',
+    points,
+    stock = 50,
+    image = '/images/prod-goggles.jpg',
+    tag = '热兑',
+    couponAmount = 0,
+    couponMinSpend = 0,
+  } = req.body as {
+    title?: string;
+    itemType?: 'gift' | 'coupon';
+    points?: number;
+    stock?: number;
+    image?: string;
+    tag?: string;
+    couponAmount?: number;
+    couponMinSpend?: number;
+  };
+  if (!title?.trim() || !points || Number(points) <= 0) {
+    res.status(400).json({ error: '请填写兑换商品名称与所需积分' });
+    return;
+  }
+  const type = itemType === 'coupon' ? 'coupon' : 'gift';
+  if (type === 'coupon' && (!couponAmount || Number(couponAmount) <= 0)) {
+    res.status(400).json({ error: '卡券类兑换品必须填写大于 0 的面额' });
+    return;
+  }
+  const id = `pm-${Date.now()}`;
+  const ts = nowFormatted();
+  const maxSort = await db.get<{ m: number }>('SELECT MAX(sort_order) as m FROM points_items');
+  await db.run(
+    `INSERT INTO points_items (
+      id, title, item_type, points, stock, redeemed_count, image, tag,
+      coupon_amount, coupon_min_spend, sort_order, is_active, created_at
+    ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1, ?)`,
+    [
+      id,
+      title.trim(),
+      type,
+      Math.max(1, Math.floor(Number(points))),
+      Math.max(0, Math.floor(Number(stock ?? 50))),
+      image.trim() || '/images/prod-goggles.jpg',
+      tag.trim() || '热兑',
+      type === 'coupon' ? Number(couponAmount) : 0,
+      type === 'coupon' ? Math.max(0, Number(couponMinSpend || 0)) : 0,
+      Number(maxSort?.m || 0) + 1,
+      ts,
+    ],
+  );
+  await recordAudit(
+    actorOf(req),
+    '新增积分商品',
+    'marketing',
+    id,
+    `上架积分${type === 'coupon' ? '卡券' : '礼品'}「${title.trim()}」(${points}分/库存${stock})`,
+  );
+  res.status(201).json({ ok: true, id });
+});
+
+router.put('/points-items/:id', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const id = String(req.params.id);
+  const existing = await db.get<Record<string, unknown>>(
+    'SELECT * FROM points_items WHERE id = ?',
+    [id],
+  );
+  if (!existing) {
+    res.status(404).json({ error: '积分商品不存在' });
+    return;
+  }
+  const b = req.body as Record<string, unknown>;
+  const nextType =
+    b.itemType !== undefined
+      ? String(b.itemType) === 'coupon'
+        ? 'coupon'
+        : 'gift'
+      : String(existing.item_type);
+  const nextTitle = b.title !== undefined ? String(b.title).trim() : String(existing.title);
+  const nextPoints =
+    b.points !== undefined ? Math.max(1, Math.floor(Number(b.points))) : Number(existing.points);
+  const nextStock =
+    b.stock !== undefined ? Math.max(0, Math.floor(Number(b.stock))) : Number(existing.stock);
+
+  await db.run(
+    `UPDATE points_items
+     SET title = ?, item_type = ?, points = ?, stock = ?, image = ?, tag = ?,
+         coupon_amount = ?, coupon_min_spend = ?, is_active = ?
+     WHERE id = ?`,
+    [
+      nextTitle,
+      nextType,
+      nextPoints,
+      nextStock,
+      b.image !== undefined ? String(b.image) : String(existing.image),
+      b.tag !== undefined ? String(b.tag) : String(existing.tag),
+      nextType === 'coupon'
+        ? Number(b.couponAmount !== undefined ? b.couponAmount : existing.coupon_amount)
+        : 0,
+      nextType === 'coupon'
+        ? Number(b.couponMinSpend !== undefined ? b.couponMinSpend : existing.coupon_min_spend)
+        : 0,
+      b.isActive !== undefined ? (b.isActive ? 1 : 0) : Number(existing.is_active),
+      id,
+    ],
+  );
+  await recordAudit(
+    actorOf(req),
+    '更新积分商品',
+    'marketing',
+    id,
+    `更新「${nextTitle}」(${nextPoints}分/库存${nextStock})`,
+  );
+  res.json({ ok: true });
+});
+
+router.delete('/points-items/:id', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const id = String(req.params.id);
+  await db.run('DELETE FROM points_items WHERE id = ?', [id]);
+  await recordAudit(actorOf(req), '删除积分商品', 'marketing', id, `删除积分商品 ${id}`);
+  res.json({ ok: true });
 });
 
 // ==================== MEMBERS & POINTS (Single-query aggregation, zero N+1) ====================
