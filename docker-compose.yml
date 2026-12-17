@@ -1,0 +1,17 @@
+services:
+  yuelang-mall:
+    build: .
+    container_name: yuelang-mall
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - DB_PATH=/app/server/data/yuelang.db
+      - JWT_SECRET=${JWT_SECRET:-yuelang-prod-change-me-2026}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-yuelang2026}
+    volumes:
+      - yuelang_sqlite_data:/app/server/data
+
+volumes:
+  yuelang_sqlite_data:

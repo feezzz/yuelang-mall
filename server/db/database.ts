@@ -1,0 +1,483 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import { createDbClient, type DbClient, type QueryExecutor } from './adapter.ts';
+import { ensureColumnAsync, ensureIndexes, getSchemaStatements } from './schema.ts';
+import {
+  SEED_BANNERS,
+  SEED_BRANDS,
+  SEED_COUPONS,
+  SEED_DISTRIBUTORS,
+  SEED_EXTRA_MEMBERS,
+  SEED_GROUP_BUY_LEADS,
+  SEED_ORDERS,
+  SEED_PRODUCTS,
+} from './seedData.ts';
+
+const DEFAULT_DB_DIR = path.resolve(process.cwd(), 'server', 'data');
+export const DB_PATH = process.env.DB_PATH || path.join(DEFAULT_DB_DIR, 'yuelang.db');
+export const IS_DB_MEDIA_MODE = Boolean(
+  process.env.VERCEL || process.env.STORAGE_MODE === 'db',
+);
+export const UPLOADS_DIR =
+  process.env.UPLOADS_DIR ||
+  (process.env.VERCEL ? '/tmp/uploads' : path.join(path.dirname(DB_PATH), 'uploads'));
+
+let dbInstance: DbClient | null = null;
+let initPromise: Promise<DbClient> | null = null;
+
+export function nowFormatted(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function todayKey(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function getDb(): DbClient {
+  if (!dbInstance) {
+    throw new Error('数据库尚未初始化，请先调用 initDb()');
+  }
+  return dbInstance;
+}
+
+export async function initDb(): Promise<DbClient> {
+  if (dbInstance) return dbInstance;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    if (!IS_DB_MEDIA_MODE) {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    }
+    const db = await createDbClient(DB_PATH);
+    await db.ping();
+
+    for (const ddl of getSchemaStatements(db.dialect)) {
+      await db.exec(ddl);
+    }
+    await runSafeMigrations(db);
+    await ensureIndexes(db);
+    await seedIfEmpty(db);
+
+    dbInstance = db;
+    return db;
+  })();
+
+  return initPromise;
+}
+
+async function runSafeMigrations(db: DbClient) {
+  await ensureColumnAsync(db, 'brands', 'logo_url', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumnAsync(
+    db,
+    'orders',
+    'expires_at',
+    db.dialect === 'mysql' ? "VARCHAR(191) NOT NULL DEFAULT ''" : "TEXT NOT NULL DEFAULT ''",
+  );
+
+  // Migrate legacy SQLite system_settings(key, value) column names if created by an older local DB
+  if (db.dialect === 'sqlite') {
+    const cols = await db.all<{ name: string }>('PRAGMA table_info(system_settings)');
+    if (cols.some((c) => c.name === 'key') && !cols.some((c) => c.name === 'setting_key')) {
+      await db.exec(`
+        CREATE TABLE system_settings_new (
+          setting_key TEXT PRIMARY KEY,
+          setting_value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO system_settings_new (setting_key, setting_value, updated_at)
+        SELECT key, value, updated_at FROM system_settings;
+        DROP TABLE system_settings;
+        ALTER TABLE system_settings_new RENAME TO system_settings;
+      `);
+    }
+  }
+
+  // Ensure default system settings exist across all dialects
+  const existingExpire = await getSystemSetting(db, 'order_expire_minutes');
+  if (!existingExpire) {
+    await upsertSystemSetting(db, 'order_expire_minutes', '30');
+  }
+  const existingName = await getSystemSetting(db, 'store_name');
+  if (!existingName) {
+    await upsertSystemSetting(db, 'store_name', '跃浪体育');
+  }
+}
+
+export async function getSystemSetting(db: QueryExecutor, key: string): Promise<string | null> {
+  const row = await db.get<{ setting_value: string }>(
+    'SELECT setting_value FROM system_settings WHERE setting_key = ?',
+    [key],
+  );
+  return row ? String(row.setting_value) : null;
+}
+
+export async function upsertSystemSetting(db: QueryExecutor, key: string, value: string) {
+  const ts = nowFormatted();
+  const exists = await db.get<{ setting_key: string }>(
+    'SELECT setting_key FROM system_settings WHERE setting_key = ?',
+    [key],
+  );
+  if (exists) {
+    await db.run(
+      'UPDATE system_settings SET setting_value = ?, updated_at = ? WHERE setting_key = ?',
+      [value, ts, key],
+    );
+  } else {
+    await db.run(
+      'INSERT INTO system_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)',
+      [key, value, ts],
+    );
+  }
+}
+
+async function seedIfEmpty(db: DbClient) {
+  const adminCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM admins');
+  if (Number(adminCount?.c || 0) === 0) {
+    const hash = bcrypt.hashSync(process.env.ADMIN_DEFAULT_PASSWORD || 'yuelang2026', 10);
+    await db.run(
+      'INSERT INTO admins (id, username, password_hash, display_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ['admin-1', 'admin', hash, '跃浪主理人', 'owner', nowFormatted()],
+    );
+  }
+
+  const brandCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM brands');
+  if (Number(brandCount?.c || 0) === 0) {
+    for (let idx = 0; idx < SEED_BRANDS.length; idx += 1) {
+      const b = SEED_BRANDS[idx];
+      await db.run(
+        'INSERT INTO brands (id, name, cn_name, tagline, accent_color, logo_url, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+        [b.id, b.name, b.cnName, b.tagline, b.accentColor, '', idx + 1],
+      );
+    }
+  }
+
+  const bannerCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM banners');
+  if (Number(bannerCount?.c || 0) === 0) {
+    for (let idx = 0; idx < SEED_BANNERS.length; idx += 1) {
+      const b = SEED_BANNERS[idx];
+      await db.run(
+        'INSERT INTO banners (id, brand_badge, headline, subheadline, cta_label, image, filter_json, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)',
+        [
+          b.id,
+          b.brandBadge,
+          b.headline,
+          b.subheadline,
+          b.ctaLabel,
+          b.image,
+          JSON.stringify(b.filter),
+          idx + 1,
+        ],
+      );
+    }
+  }
+
+  const prodCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM products');
+  if (Number(prodCount?.c || 0) === 0) {
+    const ts = nowFormatted();
+    for (const p of SEED_PRODUCTS) {
+      await db.run(
+        `INSERT INTO products (
+          id, title, short_title, brand_id, brand_name, category_group, sub_category, ip_id,
+          price, original_price, member_price, sales, tag,
+          is_new, is_clearance, is_recommended, is_active,
+          images_json, colors_json, sizes_json, highlights_json, specs_json, stock, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          p.id,
+          p.title,
+          p.shortTitle,
+          p.brandId,
+          p.brandName,
+          p.categoryGroup,
+          p.subCategory,
+          p.ipId ?? null,
+          p.price,
+          p.originalPrice,
+          p.memberPrice,
+          p.sales,
+          p.tag ?? null,
+          p.isNew ? 1 : 0,
+          p.isClearance ? 1 : 0,
+          p.isRecommended ? 1 : 0,
+          JSON.stringify(p.images),
+          JSON.stringify(p.sku.colors),
+          JSON.stringify(p.sku.sizes),
+          JSON.stringify(p.highlights),
+          JSON.stringify(p.fabricSpecs),
+          p.stock,
+          ts,
+          ts,
+        ],
+      );
+    }
+  }
+
+  const memberCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM members');
+  if (Number(memberCount?.c || 0) === 0) {
+    const ts = nowFormatted();
+    await db.run(
+      `INSERT INTO members (
+        id, openid, nickname, phone, is_activated, level_name, discount_rate,
+        points, checked_in_date, check_in_streak, is_distributor, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['member-default', 'wx_openid_demo_visitor', '微信用户', '', 0, '普通游客', 1.0, 0, '', 0, 0, ts],
+    );
+    for (const m of SEED_EXTRA_MEMBERS) {
+      await db.run(
+        `INSERT INTO members (
+          id, openid, nickname, phone, is_activated, level_name, discount_rate,
+          points, checked_in_date, check_in_streak, is_distributor, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          m.id,
+          m.openid,
+          m.nickname,
+          m.phone,
+          m.is_activated,
+          m.level_name,
+          m.discount_rate,
+          m.points,
+          m.checked_in_date,
+          m.check_in_streak,
+          m.is_distributor,
+          ts,
+        ],
+      );
+    }
+  }
+
+  const couponCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM coupons');
+  if (Number(couponCount?.c || 0) === 0) {
+    const ts = nowFormatted();
+    for (const c of SEED_COUPONS) {
+      await db.run(
+        `INSERT INTO coupons (id, title, subtitle, amount, min_spend, expires_at, total_quota, claimed_count, is_active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 500, 3, 1, ?)`,
+        [c.id, c.title, c.subtitle, c.amount, c.minSpend, c.expiresAt, ts],
+      );
+      await db.run(
+        `INSERT INTO member_coupons (id, member_id, coupon_id, title, subtitle, amount, min_spend, expires_at, used, used_order_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)`,
+        [
+          `mc-default-${c.id}`,
+          'member-default',
+          c.id,
+          c.title,
+          c.subtitle,
+          c.amount,
+          c.minSpend,
+          c.expiresAt,
+          ts,
+        ],
+      );
+    }
+  }
+
+  const orderCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM orders');
+  if (Number(orderCount?.c || 0) === 0) {
+    for (const o of SEED_ORDERS) {
+      await db.run(
+        `INSERT INTO orders (
+          id, member_id, status, subtotal, discount, coupon_discount, total,
+          address_name, address_phone, address_region, address_detail,
+          carrier, tracking_no, remark, refund_reason, expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+        [
+          o.id,
+          o.member_id,
+          o.status,
+          o.subtotal,
+          o.discount,
+          o.coupon_discount,
+          o.total,
+          o.address_name,
+          o.address_phone,
+          o.address_region,
+          o.address_detail,
+          o.carrier,
+          o.tracking_no,
+          o.remark,
+          o.refund_reason,
+          o.created_at,
+          o.created_at,
+        ],
+      );
+      for (const item of o.items) {
+        await db.run(
+          `INSERT INTO order_items (order_id, product_id, title, image, color, size, unit_price, quantity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            o.id,
+            item.product_id,
+            item.title,
+            item.image,
+            item.color,
+            item.size,
+            item.unit_price,
+            item.quantity,
+          ],
+        );
+      }
+    }
+  }
+
+  const leadCount = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM group_buy_leads');
+  if (Number(leadCount?.c || 0) === 0) {
+    for (const l of SEED_GROUP_BUY_LEADS) {
+      await db.run(
+        `INSERT INTO group_buy_leads (id, org_name, contact, quantity_range, status, admin_note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [l.id, l.org_name, l.contact, l.quantity_range, l.status, l.admin_note, l.created_at],
+      );
+    }
+  }
+
+  const distCount = await db.get<{ c: number }>(
+    'SELECT COUNT(*) as c FROM distributor_applications',
+  );
+  if (Number(distCount?.c || 0) === 0) {
+    for (const d of SEED_DISTRIBUTORS) {
+      await db.run(
+        `INSERT INTO distributor_applications (id, member_id, name, phone, team, status, commission_rate, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [d.id, d.member_id, d.name, d.phone, d.team, d.status, d.commission_rate, d.created_at],
+      );
+    }
+  }
+}
+
+export async function resetDatabase() {
+  const db = getDb();
+  const tables = [
+    'order_items',
+    'orders',
+    'member_coupons',
+    'coupons',
+    'points_logs',
+    'group_buy_leads',
+    'distributor_applications',
+    'products',
+    'banners',
+    'brands',
+    'members',
+  ];
+  for (const t of tables) {
+    await db.run(`DELETE FROM ${t}`);
+  }
+  await seedIfEmpty(db);
+}
+
+// Row mappers
+export function mapProductRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    shortTitle: String(row.short_title),
+    brandId: String(row.brand_id),
+    brandName: String(row.brand_name),
+    categoryGroup: String(row.category_group),
+    subCategory: String(row.sub_category),
+    ipId: row.ip_id ? String(row.ip_id) : undefined,
+    price: Number(row.price),
+    originalPrice: Number(row.original_price),
+    memberPrice: Number(row.member_price),
+    sales: Number(row.sales),
+    tag: row.tag ? String(row.tag) : undefined,
+    isNew: Boolean(Number(row.is_new)),
+    isClearance: Boolean(Number(row.is_clearance)),
+    isRecommended: Boolean(Number(row.is_recommended)),
+    isActive: Boolean(Number(row.is_active)),
+    images: JSON.parse(String(row.images_json || '[]')) as string[],
+    sku: {
+      colors: JSON.parse(String(row.colors_json || '[]')) as string[],
+      sizes: JSON.parse(String(row.sizes_json || '[]')) as string[],
+    },
+    highlights: JSON.parse(String(row.highlights_json || '[]')) as string[],
+    fabricSpecs: JSON.parse(String(row.specs_json || '[]')) as { label: string; value: string }[],
+    stock: Number(row.stock),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function mapBannerRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    brandBadge: String(row.brand_badge),
+    headline: String(row.headline),
+    subheadline: String(row.subheadline),
+    ctaLabel: String(row.cta_label),
+    image: String(row.image),
+    filter: JSON.parse(String(row.filter_json || '{}')),
+    sortOrder: Number(row.sort_order),
+    isActive: Boolean(Number(row.is_active)),
+  };
+}
+
+export function mapMemberRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    nickname: String(row.nickname),
+    phone: String(row.phone || ''),
+    isActivated: Boolean(Number(row.is_activated)),
+    levelName: String(row.level_name),
+    discountRate: Number(row.discount_rate),
+    points: Number(row.points),
+    checkedInToday: String(row.checked_in_date || '') === todayKey(),
+    checkInStreak: Number(row.check_in_streak),
+    isDistributor: Boolean(Number(row.is_distributor)),
+    createdAt: String(row.created_at || ''),
+  };
+}
+
+export async function mapOrdersWithItems(
+  db: QueryExecutor,
+  orderRows: Record<string, unknown>[],
+) {
+  const results = [];
+  for (const o of orderRows) {
+    const itemsRaw = await db.all<Record<string, unknown>>(
+      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+      [String(o.id)],
+    );
+    const items = itemsRaw.map((it) => ({
+      productId: String(it.product_id),
+      title: String(it.title),
+      image: String(it.image),
+      color: String(it.color),
+      size: String(it.size),
+      unitPrice: Number(it.unit_price),
+      quantity: Number(it.quantity),
+    }));
+    results.push({
+      id: String(o.id),
+      memberId: String(o.member_id),
+      createdAt: String(o.created_at),
+      updatedAt: String(o.updated_at),
+      status: String(o.status),
+      items,
+      subtotal: Number(o.subtotal),
+      discount: Number(o.discount),
+      couponDiscount: Number(o.coupon_discount),
+      total: Number(o.total),
+      address: {
+        id: 'order-addr',
+        name: String(o.address_name),
+        phone: String(o.address_phone),
+        region: String(o.address_region),
+        detail: String(o.address_detail),
+      },
+      carrier: String(o.carrier || ''),
+      trackingNo: o.tracking_no ? String(o.tracking_no) : undefined,
+      remark: o.remark ? String(o.remark) : undefined,
+      refundReason: o.refund_reason ? String(o.refund_reason) : undefined,
+      expiresAt: o.expires_at ? String(o.expires_at) : undefined,
+    });
+  }
+  return results;
+}

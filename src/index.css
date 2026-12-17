@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+:root {
+  --mall-royal: #140b8c;
+  --mall-royal-deep: #0c0663;
+  --mall-royal-bright: #2419c4;
+  --mall-lime: #a9f92e;
+  --mall-lime-soft: #c5ff52;
+  --mall-crimson: #e12b38;
+  --mall-crimson-soft: #fff1f2;
+  --mall-ink: #181a20;
+  --mall-muted: #6e7480;
+  --mall-surface: #f5f6f8;
+  --mall-gold-from: #fce8bc;
+  --mall-gold-to: #e7b863;
+  --mall-gold-ink: #5a3a08;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Hide scrollbars cleanly for horizontal shelves and phone viewport */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Category shelf dark blue-violet athletic banner matching screenshots 2 & 3 */
+.shelf-header-bg {
+  background:
+    radial-gradient(circle at 18% 50%, rgba(124, 92, 255, 0.45), transparent 55%),
+    radial-gradient(circle at 82% 50%, rgba(45, 212, 191, 0.2), transparent 50%),
+    linear-gradient(90deg, #0d0854 0%, #1c1394 50%, #0d0854 100%);
+}
+
+.member-header-bg {
+  background:
+    radial-gradient(circle at 80% 10%, rgba(255, 255, 255, 0.08), transparent 45%),
+    radial-gradient(circle at 15% 85%, rgba(255, 255, 255, 0.05), transparent 40%),
+    linear-gradient(135deg, #252730 0%, #17181f 65%, #111218 100%);
+}
+
+.vip-card-bg {
+  background: linear-gradient(95deg, #fbe8be 0%, #f3cf85 52%, #e6b45a 100%);
+}
+
+.new-zone-bg {
+  background: linear-gradient(135deg, #b8ff3b 0%, #99f323 100%);
+}
+
+.clearance-zone-bg {
+  background: linear-gradient(135deg, #1d14b3 0%, #0d0770 100%);
+}
+
+@keyframes slideUpSheet {
+  from {
+    transform: translateY(100%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: slideUpSheet 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.18s ease-out forwards;
+}

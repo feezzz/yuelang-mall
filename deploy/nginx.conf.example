@@ -1,0 +1,41 @@
+# 跃浪体育全栈商城 Nginx 生产反向代理配置示例
+# 放置于 /etc/nginx/conf.d/yuelang-mall.conf，配合 certbot / 腾讯云免费 SSL 证书启用 HTTPS
+
+server {
+    listen 80;
+    server_name mall.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name mall.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/mall.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/mall.example.com.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # 允许后台上传最大 10MB 请求体（单张图片限制 5MB，base64 编码后约 6.7MB）
+    client_max_body_size 10m;
+
+    gzip on;
+    gzip_types text/plain text/css application/json application/javascript image/svg+xml;
+
+    # 本地上传图库强缓存
+    location /uploads/ {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $host;
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # 全站 API、前台商城与商家后台统一代理至 Node 3001 端口
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

@@ -1,0 +1,45 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: yuelang-mysql
+    restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-yuelang_root_2026}
+      - MYSQL_DATABASE=${DB_NAME:-yuelang_mall}
+      - MYSQL_USER=${DB_USER:-yuelang}
+      - MYSQL_PASSWORD=${DB_PASSWORD:-yuelang_mysql_2026}
+    volumes:
+      - yuelang_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-yuelang_root_2026}"]
+      interval: 8s
+      timeout: 5s
+      retries: 15
+
+  yuelang-mall:
+    build: .
+    container_name: yuelang-mall-mysql
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      - PORT=3001
+      - DB_CLIENT=mysql
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=${DB_USER:-yuelang}
+      - DB_PASSWORD=${DB_PASSWORD:-yuelang_mysql_2026}
+      - DB_NAME=${DB_NAME:-yuelang_mall}
+      - UPLOADS_DIR=/app/server/data/uploads
+      - JWT_SECRET=${JWT_SECRET:-replace-with-32-char-random-secret}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-yuelang2026}
+    volumes:
+      - yuelang_uploads_data:/app/server/data/uploads
+
+volumes:
+  yuelang_mysql_data:
+  yuelang_uploads_data:

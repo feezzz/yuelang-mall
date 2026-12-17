@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: yuelang-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${DB_NAME:-yuelang_mall}
+      - POSTGRES_USER=${DB_USER:-yuelang}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-yuelang_pg_2026}
+    volumes:
+      - yuelang_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-yuelang} -d ${DB_NAME:-yuelang_mall}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  yuelang-mall:
+    build: .
+    container_name: yuelang-mall-pg
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      - PORT=3001
+      - DB_CLIENT=postgres
+      - DATABASE_URL=postgresql://${DB_USER:-yuelang}:${DB_PASSWORD:-yuelang_pg_2026}@postgres:5432/${DB_NAME:-yuelang_mall}
+      - UPLOADS_DIR=/app/server/data/uploads
+      - JWT_SECRET=${JWT_SECRET:-replace-with-32-char-random-secret}
+      - ADMIN_DEFAULT_PASSWORD=${ADMIN_DEFAULT_PASSWORD:-yuelang2026}
+    volumes:
+      - yuelang_uploads_data:/app/server/data/uploads
+
+volumes:
+  yuelang_pg_data:
+  yuelang_uploads_data:
