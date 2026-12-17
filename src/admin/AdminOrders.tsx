@@ -15,6 +15,7 @@ import { Order } from '../types/mall';
 
 interface AdminOrdersProps {
   onNotify: (msg: string) => void;
+  onDataChanged?: () => void;
 }
 
 type AdminOrder = Order & { memberId?: string; carrier?: string; refundReason?: string };
@@ -61,7 +62,7 @@ const AS_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
   cancelled: { label: '买家已撤销', cls: 'bg-slate-100 text-slate-500' },
 };
 
-export function AdminOrders({ onNotify }: AdminOrdersProps) {
+export function AdminOrders({ onNotify, onDataChanged }: AdminOrdersProps) {
   const [section, setSection] = useState<'orders' | 'after_sales'>('orders');
   const [status, setStatus] = useState('all');
   const [orders, setOrders] = useState<AdminOrder[]>([]);
@@ -136,6 +137,7 @@ export function AdminOrders({ onNotify }: AdminOrdersProps) {
         onNotify(`已自动关闭 ${res.closedCount} 笔超时订单，回滚库存 ${res.restoredStockTotal} 件`);
       }
       await loadOrders();
+      onDataChanged?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '巡检失败');
     }
@@ -155,6 +157,7 @@ export function AdminOrders({ onNotify }: AdminOrdersProps) {
       onNotify(`订单 ${shippingOrder.id} 已发货并自动写入揽件物流节点`);
       setShippingOrder(null);
       await loadOrders();
+      onDataChanged?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '发货失败');
     }
@@ -173,6 +176,7 @@ export function AdminOrders({ onNotify }: AdminOrdersProps) {
       setLogisticsOrder(res.order as AdminOrder);
       onNotify(`已推进订单 ${logisticsOrder.id} 物流节点：${logTitle}`);
       await loadOrders();
+      onDataChanged?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '更新物流失败');
     }
@@ -192,6 +196,7 @@ export function AdminOrders({ onNotify }: AdminOrdersProps) {
       };
       onNotify(msgMap[action]);
       await loadOrders();
+      onDataChanged?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '审核失败');
     }

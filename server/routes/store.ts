@@ -600,15 +600,15 @@ router.post('/orders', async (req: CustomerRequest, res) => {
   res.status(201).json({ order: mapped });
 });
 
-// POST /api/store/orders/:id/status — Strict ownership check + logistics timeline update
+// POST /api/store/orders/:id/status — Strict ownership + state-machine enforcement
 router.post('/orders/:id/status', async (req: CustomerRequest, res) => {
   const db = getDb();
   const memberId = req.customer!.memberId;
   const orderId = String(req.params.id);
   const { status } = req.body as { status: string };
-  const allowed = ['to_ship', 'to_receive', 'completed'];
+  const allowed = ['to_ship', 'completed', 'cancelled'];
   if (!allowed.includes(status)) {
-    res.status(400).json({ error: '无效的订单操作（申请售后请走售后工单接口）' });
+    res.status(400).json({ error: '无效的订单操作（发货由商家后台处理，售后请走售后工单接口）' });
     return;
   }
 
@@ -621,11 +621,36 @@ router.post('/orders/:id/status', async (req: CustomerRequest, res) => {
     return;
   }
 
+  const currentStatus = String(order.status);
   const ts = nowFormatted();
+
+  // Enforce strict valid buyer state transitions
+  if (status === 'to_ship') {
+    if (currentStatus !== 'unpaid') {
+      res.status(400).json({ error: '仅待付款订单可以发起支付' });
+      return;
+    }
+    if (order.expires_at && String(order.expires_at) < ts) {
+      res.status(400).json({ error: '该订单已超过支付时限，请重新下单' });
+      return;
+    }
+  } else if (status === 'cancelled') {
+    if (currentStatus !== 'unpaid') {
+      res.status(400).json({ error: '仅待付款订单支持直接取消，已付款订单请申请售后退款' });
+      return;
+    }
+  } else if (status === 'completed') {
+    if (currentStatus !== 'to_receive') {
+      res.status(400).json({ error: '仅商家已发货（待收货）订单可以确认收货' });
+      return;
+    }
+  }
+
   await db.transaction(async (tx) => {
-    let trackingNo = String(order.tracking_no || '');
-    let carrier = String(order.carrier || '');
-    if (status === 'to_ship' && order.status === 'unpaid') {
+    const trackingNo = String(order.tracking_no || '');
+    const carrier = String(order.carrier || '');
+
+    if (status === 'to_ship') {
       const earned = Math.floor(Number(order.total) / 2);
       if (earned > 0) {
         await tx.run('UPDATE members SET points = points + ? WHERE id = ?', [earned, memberId]);
@@ -639,27 +664,41 @@ router.post('/orders/:id/status', async (req: CustomerRequest, res) => {
          VALUES (?, 'paid', '支付成功 · 仓库配货中', '成都直营中心仓', '支付已确认，仓库正在按尺码拣货打包', ?)`,
         [orderId, ts],
       );
-    }
-    if (status === 'to_receive' && !trackingNo) {
-      carrier = '顺丰速运';
-      trackingNo = `SF1689${Math.floor(100000 + Math.random() * 899999)}`;
       await tx.run(
-        `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
-         VALUES (?, 'shipped', '商家已发货 · 快递已揽件', '成都市双流转运中心', ?, ?)`,
-        [orderId, `${carrier}已揽收包裹，运单号 ${trackingNo}`, ts],
+        "UPDATE orders SET status = 'to_ship', expires_at = '', updated_at = ? WHERE id = ?",
+        [ts, orderId],
       );
-    }
-    if (status === 'completed') {
+    } else if (status === 'cancelled') {
+      // Roll back stock and restore any coupon reserved by this unpaid order
+      const items = await tx.all<{ product_id: string; quantity: number }>(
+        'SELECT product_id, quantity FROM order_items WHERE order_id = ?',
+        [orderId],
+      );
+      for (const it of items) {
+        await tx.run(
+          'UPDATE products SET stock = stock + ?, sales = CASE WHEN sales >= ? THEN sales - ? ELSE 0 END WHERE id = ?',
+          [Number(it.quantity), Number(it.quantity), Number(it.quantity), it.product_id],
+        );
+      }
+      await tx.run(
+        'UPDATE member_coupons SET used = 0, used_order_id = NULL WHERE used_order_id = ?',
+        [orderId],
+      );
+      await tx.run(
+        "UPDATE orders SET status = 'cancelled', refund_reason = '买家主动取消未支付订单（已自动释放库存与卡券）', updated_at = ? WHERE id = ?",
+        [ts, orderId],
+      );
+    } else if (status === 'completed') {
       await tx.run(
         `INSERT INTO order_logistics (order_id, status_code, title, location, description, created_at)
          VALUES (?, 'signed', '买家已确认签收', ?, '交易完成，感谢选购跃浪体育正品装备！', ?)`,
         [orderId, String(order.address_region || '收货地'), ts],
       );
+      await tx.run(
+        'UPDATE orders SET status = ?, carrier = ?, tracking_no = ?, updated_at = ? WHERE id = ?',
+        ['completed', carrier, trackingNo, ts, orderId],
+      );
     }
-    await tx.run(
-      'UPDATE orders SET status = ?, carrier = ?, tracking_no = ?, updated_at = ? WHERE id = ?',
-      [status, carrier, trackingNo, ts, orderId],
-    );
   });
 
   const updated = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
@@ -783,10 +822,15 @@ router.post('/after-sales/:id/cancel', async (req: CustomerRequest, res) => {
     return;
   }
 
+  const orderId = String(ticket.order_id);
   const order = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
-    String(ticket.order_id),
+    orderId,
   ]);
-  const restoreStatus = order?.tracking_no ? 'to_receive' : 'to_ship';
+  const signedNode = await db.get<{ id: number }>(
+    "SELECT id FROM order_logistics WHERE order_id = ? AND status_code = 'signed' LIMIT 1",
+    [orderId],
+  );
+  const restoreStatus = signedNode ? 'completed' : order?.tracking_no ? 'to_receive' : 'to_ship';
   const ts = nowFormatted();
 
   await db.transaction(async (tx) => {

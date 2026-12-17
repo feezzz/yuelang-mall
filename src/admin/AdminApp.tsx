@@ -354,11 +354,15 @@ export function AdminApp({ onGoStorefront }: AdminAppProps) {
             />
           )}
           {activeTab === 'products' && <AdminProducts onNotify={notify} />}
-          {activeTab === 'orders' && <AdminOrders onNotify={notify} />}
+          {activeTab === 'orders' && (
+            <AdminOrders onNotify={notify} onDataChanged={() => void loadDashboard()} />
+          )}
           {activeTab === 'brands' && <AdminBrands onNotify={notify} />}
           {activeTab === 'banners' && <AdminBanners onNotify={notify} />}
           {activeTab === 'marketing' && <AdminMarketing onNotify={notify} />}
-          {activeTab === 'crm' && <AdminCrm onNotify={notify} />}
+          {activeTab === 'crm' && (
+            <AdminCrm onNotify={notify} onDataChanged={() => void loadDashboard()} />
+          )}
           {activeTab === 'system' && <AdminSystem onNotify={notify} />}
         </main>
       </div>

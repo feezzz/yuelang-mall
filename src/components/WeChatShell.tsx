@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   ChevronLeft,
@@ -41,6 +41,12 @@ export function WeChatShell({ children }: WeChatShellProps) {
   const [showBackTop, setShowBackTop] = useState(false);
 
   const isSubPage = subView.type !== 'none';
+
+  // Reset scroll viewport to top whenever switching tabs or navigating into/out of subpages (DEF-008)
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+    setShowBackTop(false);
+  }, [activeTab, subView]);
 
   const getHeaderTitle = () => {
     if (subView.type === 'list') return subView.filter.title;
@@ -86,9 +92,9 @@ export function WeChatShell({ children }: WeChatShellProps) {
         </div>
 
         <div className="relative flex h-11 items-center justify-between px-3">
-          {/* Left area: back button on subpages or subtle service chip */}
+          {/* Left area: back button on subpages or non-occluding service pill on main tabs (DEF-007) */}
           <div className="flex w-20 items-center">
-            {isSubPage && (
+            {isSubPage ? (
               <button
                 type="button"
                 onClick={goBack}
@@ -96,6 +102,16 @@ export function WeChatShell({ children }: WeChatShellProps) {
                 className="flex h-8 w-8 items-center justify-center rounded-full text-slate-800 transition-colors hover:bg-slate-100 active:scale-95"
               >
                 <ChevronLeft size={22} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveModal({ type: 'service' })}
+                aria-label="联系在线客服"
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200/90 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-indigo-50 hover:text-[#140B8C] active:scale-95"
+              >
+                <Headset size={13} className="text-[#140B8C]" strokeWidth={2.2} />
+                <span>客服</span>
               </button>
             )}
           </div>
@@ -166,29 +182,17 @@ export function WeChatShell({ children }: WeChatShellProps) {
         {children}
       </main>
 
-      {/* Floating Customer Service & Back-to-Top Controls (Matching Screenshots 1, 3, 4, 5, 6, 8) */}
-      {(!isSubPage || subView.type === 'list') && activeTab !== 'cart' && (
-        <div className="pointer-events-none absolute right-2 bottom-[66px] z-20 flex flex-col items-center gap-2">
+      {/* Floating Back-to-Top Control (Appears only after scrolling past fold so it never occludes initial quick actions) */}
+      {(!isSubPage || subView.type === 'list') && activeTab !== 'cart' && showBackTop && (
+        <div className="pointer-events-none absolute right-2.5 bottom-[72px] z-20 flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveModal({ type: 'service' })}
-            aria-label="联系在线客服"
-            className="pointer-events-auto flex h-10 w-10 flex-col items-center justify-center rounded-full border border-slate-100 bg-white/95 text-slate-800 shadow-[0_4px_14px_rgba(15,23,42,0.14)] backdrop-blur-xs transition-transform active:scale-90"
+            onClick={scrollToTop}
+            aria-label="返回顶部"
+            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-slate-100 bg-white/95 text-slate-700 shadow-[0_4px_14px_rgba(15,23,42,0.12)] transition-transform active:scale-90"
           >
-            <Headset size={14} className="text-[#140B8C]" strokeWidth={2.2} />
-            <span className="mt-0.5 text-[8.5px] font-semibold leading-none">客服</span>
+            <ArrowUp size={16} strokeWidth={2.2} />
           </button>
-
-          {showBackTop && (
-            <button
-              type="button"
-              onClick={scrollToTop}
-              aria-label="返回顶部"
-              className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-slate-100 bg-white/95 text-slate-700 shadow-[0_4px_14px_rgba(15,23,42,0.12)] transition-transform active:scale-90"
-            >
-              <ArrowUp size={16} strokeWidth={2.2} />
-            </button>
-          )}
         </div>
       )}
 

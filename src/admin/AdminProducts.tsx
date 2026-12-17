@@ -296,7 +296,9 @@ export function AdminProducts({ onNotify }: AdminProductsProps) {
                     </td>
                     <td className="px-3 py-3 tabular-nums">
                       <div className="font-bold text-[#E12B38]">¥{p.price.toFixed(2)}</div>
-                      <div className="text-[11px] text-amber-700">会员 ¥{p.memberPrice}</div>
+                      <div className="text-[11px] text-amber-700">
+                        会员 ¥{p.memberPrice.toFixed(2)}
+                      </div>
                     </td>
                     <td className="px-3 py-3 tabular-nums">
                       <div className="flex items-center gap-1.5">

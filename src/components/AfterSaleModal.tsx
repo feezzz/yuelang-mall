@@ -205,10 +205,19 @@ export function AfterSaleModal() {
                 {ticket.status === 'pending' && (
                   <button
                     type="button"
-                    onClick={() => void cancelAfterSale(ticket.id)}
-                    className="mt-4 w-full rounded-full border border-slate-200 py-2 text-[12px] font-semibold text-slate-600"
+                    disabled={submitting}
+                    onClick={async () => {
+                      setSubmitting(true);
+                      try {
+                        const ok = await cancelAfterSale(ticket.id);
+                        if (ok) close();
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    className="mt-4 w-full rounded-full border border-slate-200 py-2 text-[12px] font-semibold text-slate-600 disabled:opacity-50"
                   >
-                    撤销售后申请
+                    {submitting ? '撤销中...' : '撤销售后申请'}
                   </button>
                 )}
 

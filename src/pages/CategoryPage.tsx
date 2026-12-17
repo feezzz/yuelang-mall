@@ -192,6 +192,7 @@ export function CategoryPage() {
                   onClick={() =>
                     openList({
                       title: `${brand?.cnName ?? ''} · ${shelf.title}`,
+                      brandId: activeCategory.brandId,
                       categoryGroup: shelf.id,
                     })
                   }

@@ -638,7 +638,7 @@ export function MallProvider({ children }: { children: React.ReactNode }) {
           to_receive: '商家已发货（顺丰速运）',
           completed: '已确认签收，感谢选购跃浪体育！',
           refund: '已提交售后',
-          cancelled: '订单已取消',
+          cancelled: '订单已取消，库存与卡券已自动释放',
         };
         showToast(messages[nextStatus]);
       } catch (err) {

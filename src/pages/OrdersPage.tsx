@@ -185,13 +185,22 @@ export function OrdersPage({ initialStatus }: OrdersPageProps) {
                     )}
 
                     {order.status === 'unpaid' && (
-                      <button
-                        type="button"
-                        onClick={() => void updateOrderStatus(order.id, 'to_ship')}
-                        className="rounded-full bg-[#E12B38] px-3.5 py-1 text-[11.5px] font-bold text-white"
-                      >
-                        立即支付
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void updateOrderStatus(order.id, 'cancelled')}
+                          className="rounded-full border border-slate-200 px-3 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                        >
+                          取消订单
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void updateOrderStatus(order.id, 'to_ship')}
+                          className="rounded-full bg-[#E12B38] px-3.5 py-1 text-[11.5px] font-bold text-white"
+                        >
+                          立即支付
+                        </button>
+                      </>
                     )}
 
                     {order.status === 'to_receive' && (

@@ -890,6 +890,32 @@ router.post('/after-sales/:id/review', async (req: AuthenticatedRequest, res) =>
     res.status(404).json({ error: '售后工单不存在' });
     return;
   }
+  const currentStatus = String(ticket.status);
+  if (action === 'approve_return') {
+    if (currentStatus !== 'pending' || String(ticket.type) === 'refund_only') {
+      res.status(400).json({ error: '当前工单状态不支持「同意寄回」操作' });
+      return;
+    }
+  } else if (action === 'approve_direct_refund') {
+    if (currentStatus !== 'pending') {
+      res.status(400).json({ error: '该售后工单已处理，请勿重复退款' });
+      return;
+    }
+  } else if (action === 'confirm_return_received') {
+    if (currentStatus !== 'buyer_returned') {
+      res.status(400).json({ error: '仅买家已寄回的工单可执行「确认收货退款」' });
+      return;
+    }
+  } else if (action === 'reject') {
+    if (!['pending', 'approved_wait_return', 'buyer_returned'].includes(currentStatus)) {
+      res.status(400).json({ error: '该售后工单已终结，无法驳回' });
+      return;
+    }
+  } else {
+    res.status(400).json({ error: '无效的售后审批动作' });
+    return;
+  }
+
   const orderId = String(ticket.order_id);
   const order = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', [
     orderId,
@@ -901,7 +927,17 @@ router.post('/after-sales/:id/review', async (req: AuthenticatedRequest, res) =>
       ? '已同意退换货，请寄回至：四川省成都市成华区猛追湾街22号 跃浪体育售后仓（林收 028-84319088）'
       : action === 'reject'
         ? '经核实暂不符合退换条件，如有疑问请联系在线客服'
-        : '售后已办结，款项已原路退回');
+        : String(ticket.type) === 'exchange'
+          ? '已收到退回商品并安排换货补发，本次售后已办结'
+          : '售后已办结，款项已原路退回并自动回滚库存');
+
+  const signedNode =
+    action === 'reject'
+      ? await db.get<{ id: number }>(
+          "SELECT id FROM order_logistics WHERE order_id = ? AND status_code = 'signed' LIMIT 1",
+          [orderId],
+        )
+      : null;
 
   await db.transaction(async (tx) => {
     if (action === 'approve_return') {
@@ -910,7 +946,8 @@ router.post('/after-sales/:id/review', async (req: AuthenticatedRequest, res) =>
         [reply, ts, id],
       );
     } else if (action === 'approve_direct_refund' || action === 'confirm_return_received') {
-      if (String(ticket.type) !== 'exchange') {
+      const isExchange = String(ticket.type) === 'exchange';
+      if (!isExchange) {
         const items = await tx.all<{ product_id: string; quantity: number }>(
           'SELECT product_id, quantity FROM order_items WHERE order_id = ?',
           [orderId],
@@ -926,16 +963,19 @@ router.post('/after-sales/:id/review', async (req: AuthenticatedRequest, res) =>
         "UPDATE after_sales SET status = 'completed', merchant_reply = ?, updated_at = ? WHERE id = ?",
         [reply, ts, id],
       );
+      // Refunded orders move to 'cancelled' so Dashboard GMV never double-counts refunded revenue; exchanges settle as 'completed'
+      const nextOrderStatus = isExchange ? 'completed' : 'cancelled';
       await tx.run(
-        "UPDATE orders SET status = 'completed', refund_reason = ?, updated_at = ? WHERE id = ?",
+        'UPDATE orders SET status = ?, refund_reason = ?, updated_at = ? WHERE id = ?',
         [
-          `${String(ticket.type) === 'exchange' ? '[换货已办结]' : '[已原路退款并回滚库存]'} ${reply}`,
+          nextOrderStatus,
+          `${isExchange ? '[换货已办结]' : '[已原路退款并回滚库存]'} ${reply}`,
           ts,
           orderId,
         ],
       );
     } else {
-      const restoreStatus = order?.tracking_no ? 'to_receive' : 'to_ship';
+      const restoreStatus = signedNode ? 'completed' : order?.tracking_no ? 'to_receive' : 'to_ship';
       await tx.run(
         "UPDATE after_sales SET status = 'rejected', merchant_reply = ?, updated_at = ? WHERE id = ?",
         [reply, ts, id],
@@ -967,8 +1007,20 @@ router.post('/orders/:id/refund-decision', async (req: AuthenticatedRequest, res
     return;
   }
 
+  if (String(existing.status) !== 'refund') {
+    res.status(400).json({ error: '该订单当前不处于售后退款状态，请勿重复审批' });
+    return;
+  }
+
   const ts = nowFormatted();
   const prevReason = String(existing.refund_reason || '');
+  const signedNode =
+    decision === 'reject'
+      ? await db.get<{ id: number }>(
+          "SELECT id FROM order_logistics WHERE order_id = ? AND status_code = 'signed' LIMIT 1",
+          [id],
+        )
+      : null;
 
   await db.transaction(async (tx) => {
     if (decision === 'approve') {
@@ -983,11 +1035,11 @@ router.post('/orders/:id/refund-decision', async (req: AuthenticatedRequest, res
         ]);
       }
       await tx.run(
-        "UPDATE orders SET status = 'completed', refund_reason = ?, updated_at = ? WHERE id = ?",
+        "UPDATE orders SET status = 'cancelled', refund_reason = ?, updated_at = ? WHERE id = ?",
         [`[已退款原路退回] ${prevReason}`, ts, id],
       );
     } else {
-      const nextStatus = existing.tracking_no ? 'to_receive' : 'to_ship';
+      const nextStatus = signedNode ? 'completed' : existing.tracking_no ? 'to_receive' : 'to_ship';
       await tx.run(
         'UPDATE orders SET status = ?, refund_reason = ?, updated_at = ? WHERE id = ?',
         [nextStatus, `[商家已驳回售后] ${prevReason}`, ts, id],
