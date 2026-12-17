@@ -45,6 +45,8 @@ export function getDb(): DbClient {
   return dbInstance;
 }
 
+const SCHEMA_VERSION = 'v3';
+
 export async function initDb(): Promise<DbClient> {
   if (dbInstance) return dbInstance;
   if (initPromise) return initPromise;
@@ -55,14 +57,28 @@ export async function initDb(): Promise<DbClient> {
         fs.mkdirSync(UPLOADS_DIR, { recursive: true });
       }
       const db = await createDbClient(DB_PATH);
-      await db.ping();
 
-      for (const ddl of getSchemaStatements(db.dialect)) {
-        await db.exec(ddl);
+      // Fast path for warm/existing cloud DBs: 1 single round-trip instead of 32 DDL/seed queries!
+      let isUpToDate = false;
+      try {
+        const ver = await getSystemSetting(db, 'schema_version');
+        if (ver === SCHEMA_VERSION) {
+          isUpToDate = true;
+        }
+      } catch {
+        isUpToDate = false;
       }
-      await runSafeMigrations(db);
-      await ensureIndexes(db);
-      await seedIfEmpty(db);
+
+      if (!isUpToDate) {
+        await db.ping();
+        for (const ddl of getSchemaStatements(db.dialect)) {
+          await db.exec(ddl);
+        }
+        await runSafeMigrations(db);
+        await ensureIndexes(db);
+        await seedIfEmpty(db);
+        await upsertSystemSetting(db, 'schema_version', SCHEMA_VERSION);
+      }
 
       dbInstance = db;
       return db;
@@ -444,13 +460,33 @@ export async function mapOrdersWithItems(
   db: QueryExecutor,
   orderRows: Record<string, unknown>[],
 ) {
-  const results = [];
-  for (const o of orderRows) {
-    const itemsRaw = await db.all<Record<string, unknown>>(
-      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
-      [String(o.id)],
-    );
-    const items = itemsRaw.map((it) => ({
+  if (orderRows.length === 0) return [];
+
+  // Single batched IN query instead of N+1 sequential queries per order!
+  const orderIds = orderRows.map((o) => String(o.id));
+  const placeholders = orderIds.map(() => '?').join(', ');
+  const allItemsRaw = await db.all<Record<string, unknown>>(
+    `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id ASC`,
+    orderIds,
+  );
+
+  const itemsByOrder = new Map<
+    string,
+    {
+      productId: string;
+      title: string;
+      image: string;
+      color: string;
+      size: string;
+      unitPrice: number;
+      quantity: number;
+    }[]
+  >();
+
+  for (const it of allItemsRaw) {
+    const oid = String(it.order_id);
+    const list = itemsByOrder.get(oid) ?? [];
+    list.push({
       productId: String(it.product_id),
       title: String(it.title),
       image: String(it.image),
@@ -458,14 +494,19 @@ export async function mapOrdersWithItems(
       size: String(it.size),
       unitPrice: Number(it.unit_price),
       quantity: Number(it.quantity),
-    }));
-    results.push({
-      id: String(o.id),
+    });
+    itemsByOrder.set(oid, list);
+  }
+
+  return orderRows.map((o) => {
+    const oid = String(o.id);
+    return {
+      id: oid,
       memberId: String(o.member_id),
       createdAt: String(o.created_at),
       updatedAt: String(o.updated_at),
       status: String(o.status),
-      items,
+      items: itemsByOrder.get(oid) ?? [],
       subtotal: Number(o.subtotal),
       discount: Number(o.discount),
       couponDiscount: Number(o.coupon_discount),
@@ -482,7 +523,6 @@ export async function mapOrdersWithItems(
       remark: o.remark ? String(o.remark) : undefined,
       refundReason: o.refund_reason ? String(o.refund_reason) : undefined,
       expiresAt: o.expires_at ? String(o.expires_at) : undefined,
-    });
-  }
-  return results;
+    };
+  });
 }

@@ -11,7 +11,7 @@ import {
 import {
   computeExpiryTimestamp,
   getOrderExpireMinutes,
-  sweepExpiredUnpaidOrders,
+  maybeSweepExpiredOrders,
 } from '../jobs/orderExpiry.js';
 
 const router = Router();
@@ -22,15 +22,47 @@ function getMemberId(req: { headers: Record<string, unknown> }): string {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_MEMBER_ID;
 }
 
-// GET /api/store/bootstrap
+// GET /api/store/bootstrap — Fully parallelized single-wave queries for ultra-fast cloud response
 router.get('/bootstrap', async (req, res) => {
-  await sweepExpiredUnpaidOrders();
+  await maybeSweepExpiredOrders();
   const db = getDb();
   const memberId = getMemberId(req);
 
-  const brandRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM brands WHERE is_active = 1 ORDER BY sort_order ASC',
-  );
+  const [brandRows, bannerRows, productRows, requestedMemberRow, fallbackMemberRow] =
+    await Promise.all([
+      db.all<Record<string, unknown>>(
+        'SELECT * FROM brands WHERE is_active = 1 ORDER BY sort_order ASC',
+      ),
+      db.all<Record<string, unknown>>(
+        'SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC',
+      ),
+      db.all<Record<string, unknown>>(
+        'SELECT * FROM products WHERE is_active = 1 ORDER BY sales DESC, created_at DESC',
+      ),
+      db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [memberId]),
+      memberId === DEFAULT_MEMBER_ID
+        ? Promise.resolve(undefined)
+        : db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
+            DEFAULT_MEMBER_ID,
+          ]),
+    ]);
+
+  const memberRow = requestedMemberRow ?? fallbackMemberRow;
+  const member = mapMemberRow(memberRow!);
+
+  const [couponRows, orderRows] = await Promise.all([
+    db.all<Record<string, unknown>>(
+      'SELECT * FROM member_coupons WHERE member_id = ? ORDER BY used ASC, created_at DESC',
+      [member.id],
+    ),
+    db.all<Record<string, unknown>>(
+      'SELECT * FROM orders WHERE member_id = ? ORDER BY created_at DESC',
+      [member.id],
+    ),
+  ]);
+
+  const orders = await mapOrdersWithItems(db, orderRows);
+
   const brands = brandRows.map((b) => ({
     id: String(b.id),
     name: String(b.name),
@@ -40,31 +72,8 @@ router.get('/bootstrap', async (req, res) => {
     logoUrl: b.logo_url ? String(b.logo_url) : undefined,
     featured: true,
   }));
-
-  const bannerRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC',
-  );
   const banners = bannerRows.map(mapBannerRow);
-
-  const productRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM products WHERE is_active = 1 ORDER BY sales DESC, created_at DESC',
-  );
   const products = productRows.map(mapProductRow);
-
-  let memberRow = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
-    memberId,
-  ]);
-  if (!memberRow) {
-    memberRow = await db.get<Record<string, unknown>>('SELECT * FROM members WHERE id = ?', [
-      DEFAULT_MEMBER_ID,
-    ]);
-  }
-  const member = mapMemberRow(memberRow!);
-
-  const couponRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM member_coupons WHERE member_id = ? ORDER BY used ASC, created_at DESC',
-    [member.id],
-  );
   const coupons = couponRows.map((c) => ({
     id: String(c.id),
     title: String(c.title),
@@ -74,12 +83,6 @@ router.get('/bootstrap', async (req, res) => {
     expiresAt: String(c.expires_at),
     used: Boolean(Number(c.used)),
   }));
-
-  const orderRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM orders WHERE member_id = ? ORDER BY created_at DESC',
-    [member.id],
-  );
-  const orders = await mapOrdersWithItems(db, orderRows);
 
   res.json({
     brands,

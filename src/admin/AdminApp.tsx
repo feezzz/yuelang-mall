@@ -118,7 +118,7 @@ export function AdminApp({ onGoStorefront }: AdminAppProps) {
       const res = await adminApi.login(username, password);
       setAdminToken(res.token);
       setAdminUser(res.admin);
-      await loadDashboard();
+      void loadDashboard();
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : '登录失败');
     } finally {

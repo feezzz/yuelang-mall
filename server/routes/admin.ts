@@ -17,7 +17,11 @@ import {
   resetDatabase,
   upsertSystemSetting,
 } from '../db/database.js';
-import { getOrderExpireMinutes, sweepExpiredUnpaidOrders } from '../jobs/orderExpiry.js';
+import {
+  getOrderExpireMinutes,
+  maybeSweepExpiredOrders,
+  sweepExpiredUnpaidOrders,
+} from '../jobs/orderExpiry.js';
 import { recordAudit } from '../services/audit.js';
 
 const router = Router();
@@ -89,45 +93,57 @@ router.get('/me', (req: AuthenticatedRequest, res) => {
   });
 });
 
-// GET /api/admin/dashboard
+// GET /api/admin/dashboard — Fully parallelized queries (1 wave instead of 17 sequential RTTs!)
 router.get('/dashboard', async (_req, res) => {
-  await sweepExpiredUnpaidOrders();
+  await maybeSweepExpiredOrders();
   const db = getDb();
 
-  const gmvRow = await db.get<{ gmv: number; count: number }>(
-    "SELECT COALESCE(SUM(total), 0) as gmv, COUNT(*) as count FROM orders WHERE status IN ('to_ship', 'to_receive', 'completed')",
-  );
+  const [
+    gmvRow,
+    statusCounts,
+    prodStats,
+    memberStats,
+    leadPending,
+    distPending,
+    categoryBreakdownRaw,
+    lowStockRows,
+    recentOrderRows,
+    orderExpireMinutes,
+  ] = await Promise.all([
+    db.get<{ gmv: number; count: number }>(
+      "SELECT COALESCE(SUM(total), 0) as gmv, COUNT(*) as count FROM orders WHERE status IN ('to_ship', 'to_receive', 'completed')",
+    ),
+    db.all<{ status: string; count: number }>(
+      'SELECT status, COUNT(*) as count FROM orders GROUP BY status',
+    ),
+    db.get<{ total: number; active: number; lowstock: number }>(
+      'SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active, SUM(CASE WHEN stock < 40 THEN 1 ELSE 0 END) as lowstock FROM products',
+    ),
+    db.get<{ total: number; activated: number }>(
+      'SELECT COUNT(*) as total, SUM(CASE WHEN is_activated = 1 THEN 1 ELSE 0 END) as activated FROM members',
+    ),
+    db.get<{ c: number }>("SELECT COUNT(*) as c FROM group_buy_leads WHERE status = 'new'"),
+    db.get<{ c: number }>(
+      "SELECT COUNT(*) as c FROM distributor_applications WHERE status = 'pending'",
+    ),
+    db.all<Record<string, unknown>>(
+      `SELECT category_group, COUNT(*) as product_count, SUM(sales) as total_sales, SUM(stock) as total_stock
+       FROM products
+       GROUP BY category_group
+       ORDER BY total_sales DESC`,
+    ),
+    db.all<Record<string, unknown>>(
+      'SELECT * FROM products WHERE stock < 50 ORDER BY stock ASC LIMIT 6',
+    ),
+    db.all<Record<string, unknown>>('SELECT * FROM orders ORDER BY created_at DESC LIMIT 6'),
+    getOrderExpireMinutes(),
+  ]);
 
-  const statusCounts = await db.all<{ status: string; count: number }>(
-    'SELECT status, COUNT(*) as count FROM orders GROUP BY status',
-  );
   const statusMap: Record<string, number> = {};
   statusCounts.forEach((r) => {
     statusMap[String(r.status)] = Number(r.count);
   });
 
-  const prodStats = await db.get<{ total: number; active: number; lowstock: number }>(
-    'SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active, SUM(CASE WHEN stock < 40 THEN 1 ELSE 0 END) as lowstock FROM products',
-  );
-
-  const memberStats = await db.get<{ total: number; activated: number }>(
-    'SELECT COUNT(*) as total, SUM(CASE WHEN is_activated = 1 THEN 1 ELSE 0 END) as activated FROM members',
-  );
-
-  const leadPending = await db.get<{ c: number }>(
-    "SELECT COUNT(*) as c FROM group_buy_leads WHERE status = 'new'",
-  );
-
-  const distPending = await db.get<{ c: number }>(
-    "SELECT COUNT(*) as c FROM distributor_applications WHERE status = 'pending'",
-  );
-
-  const categoryBreakdownRaw = await db.all<Record<string, unknown>>(
-    `SELECT category_group, COUNT(*) as product_count, SUM(sales) as total_sales, SUM(stock) as total_stock
-     FROM products
-     GROUP BY category_group
-     ORDER BY total_sales DESC`,
-  );
   const categoryBreakdown = categoryBreakdownRaw.map((c) => ({
     categoryGroup: String(c.category_group),
     productCount: Number(c.product_count || 0),
@@ -135,15 +151,7 @@ router.get('/dashboard', async (_req, res) => {
     totalStock: Number(c.total_stock || 0),
   }));
 
-  const lowStockProducts = (
-    await db.all<Record<string, unknown>>(
-      'SELECT * FROM products WHERE stock < 50 ORDER BY stock ASC LIMIT 6',
-    )
-  ).map(mapProductRow);
-
-  const recentOrderRows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM orders ORDER BY created_at DESC LIMIT 6',
-  );
+  const lowStockProducts = lowStockRows.map(mapProductRow);
   const recentOrders = await mapOrdersWithItems(db, recentOrderRows);
 
   res.json({
@@ -166,7 +174,7 @@ router.get('/dashboard', async (_req, res) => {
     recentOrders,
     dbDialect: db.dialect,
     dbPath: db.targetLabel,
-    orderExpireMinutes: await getOrderExpireMinutes(),
+    orderExpireMinutes,
   });
 });
 
@@ -290,19 +298,21 @@ router.delete('/uploads/:filename', async (req: AuthenticatedRequest, res) => {
   res.json({ ok: true });
 });
 
-// ==================== BRANDS CRUD ====================
+// ==================== BRANDS CRUD (Single-query aggregation, zero N+1) ====================
 router.get('/brands', async (_req, res) => {
   const db = getDb();
-  const rows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM brands ORDER BY sort_order ASC, id ASC',
-  );
-  const brands = [];
-  for (const b of rows) {
+  const [rows, countRows] = await Promise.all([
+    db.all<Record<string, unknown>>('SELECT * FROM brands ORDER BY sort_order ASC, id ASC'),
+    db.all<{ brand_id: string; c: number }>(
+      'SELECT brand_id, COUNT(*) as c FROM products GROUP BY brand_id',
+    ),
+  ]);
+  const countMap = new Map<string, number>();
+  countRows.forEach((r) => countMap.set(String(r.brand_id), Number(r.c || 0)));
+
+  const brands = rows.map((b) => {
     const id = String(b.id);
-    const agg = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM products WHERE brand_id = ?', [
-      id,
-    ]);
-    brands.push({
+    return {
       id,
       name: String(b.name),
       cnName: String(b.cn_name),
@@ -311,9 +321,9 @@ router.get('/brands', async (_req, res) => {
       logoUrl: b.logo_url ? String(b.logo_url) : '',
       sortOrder: Number(b.sort_order),
       isActive: Boolean(Number(b.is_active)),
-      productCount: Number(agg?.c || 0),
-    });
-  }
+      productCount: countMap.get(id) ?? 0,
+    };
+  });
   res.json({ brands });
 });
 
@@ -621,19 +631,21 @@ router.delete('/products/:id', async (req: AuthenticatedRequest, res) => {
 
 // ==================== ORDERS, FULFILLMENT, CSV EXPORT & AUTO-EXPIRY ====================
 router.get('/orders', async (req, res) => {
-  await sweepExpiredUnpaidOrders();
+  await maybeSweepExpiredOrders();
   const db = getDb();
   const status = String(req.query.status || 'all');
-  const rows =
+  const [rows, orderExpireMinutes] = await Promise.all([
     status !== 'all'
-      ? await db.all<Record<string, unknown>>(
+      ? db.all<Record<string, unknown>>(
           'SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC',
           [status],
         )
-      : await db.all<Record<string, unknown>>('SELECT * FROM orders ORDER BY created_at DESC');
+      : db.all<Record<string, unknown>>('SELECT * FROM orders ORDER BY created_at DESC'),
+    getOrderExpireMinutes(),
+  ]);
   res.json({
     orders: await mapOrdersWithItems(db, rows),
-    orderExpireMinutes: await getOrderExpireMinutes(),
+    orderExpireMinutes,
   });
 });
 
@@ -1015,25 +1027,28 @@ router.post('/coupons/:id/issue-all', async (req: AuthenticatedRequest, res) => 
   res.json({ ok: true, issuedCount: members.length });
 });
 
-// ==================== MEMBERS & POINTS ====================
+// ==================== MEMBERS & POINTS (Single-query aggregation, zero N+1) ====================
 router.get('/members', async (_req, res) => {
   const db = getDb();
-  const rows = await db.all<Record<string, unknown>>(
-    'SELECT * FROM members ORDER BY is_activated DESC, points DESC',
+  const [rows, orderAggRows] = await Promise.all([
+    db.all<Record<string, unknown>>('SELECT * FROM members ORDER BY is_activated DESC, points DESC'),
+    db.all<{ member_id: string; c: number; spent: number }>(
+      'SELECT member_id, COUNT(*) as c, COALESCE(SUM(total), 0) as spent FROM orders GROUP BY member_id',
+    ),
+  ]);
+  const aggMap = new Map<string, { c: number; spent: number }>();
+  orderAggRows.forEach((a) =>
+    aggMap.set(String(a.member_id), { c: Number(a.c || 0), spent: Number(a.spent || 0) }),
   );
-  const members = [];
-  for (const r of rows) {
+  const members = rows.map((r) => {
     const mapped = mapMemberRow(r);
-    const agg = await db.get<{ c: number; spent: number }>(
-      'SELECT COUNT(*) as c, COALESCE(SUM(total), 0) as spent FROM orders WHERE member_id = ?',
-      [mapped.id],
-    );
-    members.push({
+    const agg = aggMap.get(mapped.id);
+    return {
       ...mapped,
-      orderCount: Number(agg?.c || 0),
-      totalSpent: Number(Number(agg?.spent || 0).toFixed(2)),
-    });
-  }
+      orderCount: agg?.c ?? 0,
+      totalSpent: Number((agg?.spent ?? 0).toFixed(2)),
+    };
+  });
   res.json({ members });
 });
 
@@ -1161,11 +1176,12 @@ router.patch('/distributors/:id', async (req: AuthenticatedRequest, res) => {
 // ==================== SYSTEM SETTINGS, PASSWORD & AUDIT LOGS ====================
 router.get('/settings', async (_req, res) => {
   const db = getDb();
-  const orderExpireMinutes = await getOrderExpireMinutes();
-  const storeName = (await getSystemSetting(db, 'store_name')) || '跃浪体育';
-  const unpaidRow = await db.get<{ c: number }>(
-    "SELECT COUNT(*) as c FROM orders WHERE status = 'unpaid'",
-  );
+  const [orderExpireMinutes, storeNameRaw, unpaidRow] = await Promise.all([
+    getOrderExpireMinutes(),
+    getSystemSetting(db, 'store_name'),
+    db.get<{ c: number }>("SELECT COUNT(*) as c FROM orders WHERE status = 'unpaid'"),
+  ]);
+  const storeName = storeNameRaw || '跃浪体育';
   res.json({
     orderExpireMinutes,
     storeName,

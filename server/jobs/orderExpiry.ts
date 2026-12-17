@@ -32,6 +32,18 @@ function nowSecondsFormatted(): string {
   )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+let lastPassiveSweepMs = 0;
+
+/**
+ * Throttled passive sweep for request paths so we don't hit `orders` on every single page load.
+ */
+export async function maybeSweepExpiredOrders(): Promise<void> {
+  const now = Date.now();
+  if (now - lastPassiveSweepMs < 60_000) return;
+  lastPassiveSweepMs = now;
+  await sweepExpiredUnpaidOrders();
+}
+
 export async function sweepExpiredUnpaidOrders(options?: {
   forceAllUnpaid?: boolean;
   triggeredBy?: { username: string; displayName: string };
